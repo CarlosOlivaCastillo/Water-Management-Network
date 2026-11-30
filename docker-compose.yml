@@ -32,7 +32,7 @@ services:
     image: wm-central:latest
     build:
       context: .
-      dockerfile: Dockerfile.central
+      dockerfile: WM_Central/Dockerfile
     container_name: wm_central
     ports:
       - "8080:8080" # Sockets TCP para Monitores y Field Operator
@@ -52,7 +52,7 @@ services:
     image: wm-monitor:latest
     build:
       context: .
-      dockerfile: Dockerfile.monitor
+      dockerfile: WM_WS/Dockerfile.monitor
     container_name: ws01_monitor
     environment:
       PUERTO_ENGINE: 5001
@@ -68,7 +68,7 @@ services:
     image: wm-engine:latest
     build:
       context: .
-      dockerfile: Dockerfile.engine
+      dockerfile: WM_WS/Dockerfile.engine
     container_name: ws01_engine
     stdin_open: true
     tty: true
@@ -283,7 +283,7 @@ services:
     image: wm-fo:latest
     build:
       context: .
-      dockerfile: Dockerfile.fo
+      dockerfile: WM_FO/Dockerfile
     container_name: wm_fo
     stdin_open: true
     tty: true

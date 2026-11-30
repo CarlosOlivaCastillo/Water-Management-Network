@@ -28,7 +28,7 @@ services:
     image: wm-central:latest
     build:
       context: .
-      dockerfile: Dockerfile.central
+      dockerfile: WM_Central/Dockerfile
     container_name: wm_central
     ports:
       - "8080:8080" # Sockets TCP para Monitores WM_WS_M
