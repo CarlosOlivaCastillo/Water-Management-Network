@@ -4,3 +4,6 @@
 *.db
 *.log
 .system_generated
+out/
+db/
+*.class
