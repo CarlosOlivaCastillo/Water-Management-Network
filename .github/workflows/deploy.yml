@@ -23,7 +23,7 @@ jobs:
         uses: docker/build-push-action@v4
         with:
           context: .
-          file: ./Dockerfile
+          file: ./WM_Central/Dockerfile
           push: true
           tags: |
             ${{ secrets.DOCKER_USERNAME }}/practica-aws:latest
