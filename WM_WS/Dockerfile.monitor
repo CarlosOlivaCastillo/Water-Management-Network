@@ -1,0 +1,22 @@
+# Monitor de estación (WM_WS_M). Construir desde la raíz del repo:
+#   docker build -f WM_WS/Dockerfile.monitor -t wm-monitor .
+FROM eclipse-temurin:17-jdk-alpine AS builder
+WORKDIR /app
+COPY common/*.java ./common/
+COPY WM_WS/WM_WS_M.java ./src/
+RUN javac --release 17 -encoding UTF-8 -d out common/*.java src/*.java
+
+FROM eclipse-temurin:17-jre-alpine
+WORKDIR /app
+COPY --from=builder /app/out/ ./
+
+ENV PUERTO_ENGINE=5000 \
+    IP_CENTRAL=central \
+    PUERTO_CENTRAL=8080 \
+    ID_WS=WS_01 \
+    UBICACION="Sector Municipal"
+
+# Puerto en el que el Monitor escucha al Engine
+EXPOSE 5000
+
+ENTRYPOINT ["sh", "-c", "java -cp . WM_WS_M ${PUERTO_ENGINE} ${IP_CENTRAL} ${PUERTO_CENTRAL} ${ID_WS} \"${UBICACION}\""]
