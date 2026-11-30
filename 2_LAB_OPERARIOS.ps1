@@ -4,7 +4,12 @@
 $host.UI.RawUI.WindowTitle = "PANEL CONTROL OPERARIOS (PC LAB)"
 $projectDir = $PSScriptRoot
 if (-not $projectDir) { $projectDir = (Get-Location).Path }
-$cp = ".;lib/WaterManagement.jar;lib/*;kafka-clients.jar;slf4j-api.jar;slf4j-simple.jar"
+# Clases compiladas por build.ps1 (out\<modulo>) + librerias de lib\. Requiere JDK 17.
+$cp = "out/central;out/ws;out/fo;lib/*"
+if (-not (Test-Path (Join-Path $projectDir "out"))) {
+    Write-Host "No existe out\: compilando con build.ps1..." -ForegroundColor Yellow
+    & (Join-Path $projectDir "build.ps1")
+}
 
 Clear-Host
 Write-Host "=================================================================" -ForegroundColor Magenta
