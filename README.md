@@ -12,6 +12,21 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 
 ---
 
+## 🧱 Estructura del código y compilación
+
+| Carpeta | Contenido |
+| :--- | :--- |
+| `WM_Central/` | `WM_Central`, `GestorCentral`, `HiloServidor`, `ServidorWebCentral` + `Dockerfile` |
+| `WM_WS/` | `WM_WS_M` (Monitor), `WM_WS_E` (Engine) + `Dockerfile.monitor` y `Dockerfile.engine` |
+| `WM_FO/` | `WM_FO` + `Dockerfile` |
+| `common/` | Clases compartidas por varios módulos (`ProtocoloUtil`) |
+| `lib/` | Librerías de terceros (Kafka, SLF4J, SQLite JDBC) |
+
+* **Compilar (JDK 17):** `./build.sh` en Linux o `.\build.ps1` en Windows. Genera `out/central`, `out/ws` y `out/fo`.
+* **Docker:** cada `Dockerfile` se construye **desde la raíz** del repo, p. ej. `docker build -f WM_Central/Dockerfile -t wm-central .`
+
+---
+
 ## 🗺️ Mapa Rápido de Puertos e IPs
 
 Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 ordenadores de laboratorio**), **solo necesitas saber UNA IP**: la **IP del Ordenador 1 (o de AWS)** donde corren `WM_Central` y `Apache Kafka`.
@@ -105,13 +120,13 @@ powershell -ExecutionPolicy Bypass -File .\1_LAB_ESTACIONES.ps1
 #### Opción B — Con Comandos Manuales en Java:
 * **En Windows (separador `;`):**
   ```powershell
-  java -cp ".;lib/*;kafka-clients.jar;slf4j-api.jar;slf4j-simple.jar" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp ".;lib/*;kafka-clients.jar;slf4j-api.jar;slf4j-simple.jar" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
+  java -cp "out/ws;lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
+  java -cp "out/ws;lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
   ```
 * **En Ubuntu / Linux (separador `:`):**
   ```bash
-  java -cp ".:lib/*:kafka-clients.jar:slf4j-api.jar:slf4j-simple.jar" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp ".:lib/*:kafka-clients.jar:slf4j-api.jar:slf4j-simple.jar" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
+  java -cp "out/ws:lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
+  java -cp "out/ws:lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
   ```
 
 ---
@@ -131,11 +146,11 @@ powershell -ExecutionPolicy Bypass -File .\2_LAB_OPERARIOS.ps1
 #### Opción B — Con Comandos Manuales en Java:
 * **En Windows (separador `;`):**
   ```powershell
-  java -cp ".;lib/*;kafka-clients.jar;slf4j-api.jar;slf4j-simple.jar" WM_FO <IP_AWS> 9092 FO_01
+  java -cp "out/fo;lib/*" WM_FO <IP_AWS> 9092 FO_01
   ```
 * **En Ubuntu / Linux (separador `:`):**
   ```bash
-  java -cp ".:lib/*:kafka-clients.jar:slf4j-api.jar:slf4j-simple.jar" WM_FO <IP_AWS> 9092 FO_01
+  java -cp "out/fo:lib/*" WM_FO <IP_AWS> 9092 FO_01
   ```
 
 ---

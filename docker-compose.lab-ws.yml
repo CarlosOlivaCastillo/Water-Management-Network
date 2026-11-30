@@ -16,7 +16,7 @@ services:
     image: wm-monitor:latest
     build:
       context: .
-      dockerfile: Dockerfile.monitor
+      dockerfile: WM_WS/Dockerfile.monitor
     container_name: ws01_monitor
     environment:
       PUERTO_ENGINE: 5001
@@ -30,7 +30,7 @@ services:
     image: wm-engine:latest
     build:
       context: .
-      dockerfile: Dockerfile.engine
+      dockerfile: WM_WS/Dockerfile.engine
     container_name: ws01_engine
     stdin_open: true
     tty: true

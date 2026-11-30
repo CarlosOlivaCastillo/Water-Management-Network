@@ -1,3 +1,5 @@
 *.class
 *.db
 .vscode/
+out/
+db/*.dat

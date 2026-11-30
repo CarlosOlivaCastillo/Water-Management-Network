@@ -19,7 +19,7 @@ services:
     image: wm-fo:latest
     build:
       context: .
-      dockerfile: Dockerfile.fo
+      dockerfile: WM_FO/Dockerfile
     container_name: wm_fo_01
     stdin_open: true
     tty: true
@@ -34,7 +34,7 @@ services:
     image: wm-fo:latest
     build:
       context: .
-      dockerfile: Dockerfile.fo
+      dockerfile: WM_FO/Dockerfile
     container_name: wm_fo_02
     stdin_open: true
     tty: true
