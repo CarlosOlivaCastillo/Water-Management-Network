@@ -322,16 +322,12 @@ public class ServidorWebCentral {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
             configurarCORS(exchange);
-            List<String> estaciones = GestorCentral.getInstance().obtenerEstaciones();
-            for (String e : estaciones) {
-                String[] partes = e.split("#");
-                if (partes.length > 1 && "REGANDO".equalsIgnoreCase(partes[1].trim())) {
-                    String id = partes[0];
-                    GestorCentral.getInstance().actualizarEstado(id, "DISPONIBLE");
-                }
+            // Una orden por estación (no PARAR_RIEGO#ALL): en la R2 cada WS tendrá su propia clave AES
+            int paradas = 0;
+            for (String id : GestorCentral.getInstance().obtenerIdsEstaciones()) {
+                if (WM_Central.pararRiego(id)) paradas++;
             }
-            enviarOrdenKafka("PARAR_RIEGO#ALL");
-            registrarEvento("🚨 PARADA DE EMERGENCIA GLOBAL EJECUTADA");
+            registrarEvento("🚨 PARADA DE EMERGENCIA GLOBAL (" + paradas + " estaciones)");
 
             String respuesta = "{\"success\":true,\"message\":\"Todas las electroválvulas han sido cerradas\"}";
             byte[] resp = respuesta.getBytes(StandardCharsets.UTF_8);
