@@ -10,14 +10,9 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
-import org.apache.kafka.clients.producer.KafkaProducer;
-import org.apache.kafka.clients.producer.ProducerConfig;
-import org.apache.kafka.clients.producer.ProducerRecord;
-
 public class ServidorWebCentral {
 
     private static HttpServer servidorHttp;
-    private static KafkaProducer<String, String> producerKafka;
     private static final Map<String, DatosTelemetria> mapaTelemetria = new ConcurrentHashMap<>();
     private static final List<String> logsEventos = Collections.synchronizedList(new ArrayList<>());
 
@@ -49,11 +44,9 @@ public class ServidorWebCentral {
         registrarEvento("Telemetría " + idWS + ": " + String.format(Locale.US, "%.1f", caudal * 60) + " L/min | Acum: " + String.format(Locale.US, "%.1f", volumen) + " L");
     }
 
-    public static void iniciar(int puertoHttp, String ipKafka, int puertoKafka) {
+    // La web no habla con Kafka: las órdenes salen solo de WM_Central (#4)
+    public static void iniciar(int puertoHttp) {
         try {
-            // Inicializar productor de órdenes para control desde la web
-            inicializarProducerKafka(ipKafka, puertoKafka);
-
             servidorHttp = HttpServer.create(new InetSocketAddress(puertoHttp), 0);
             servidorHttp.setExecutor(Executors.newCachedThreadPool());
 
@@ -74,29 +67,9 @@ public class ServidorWebCentral {
         }
     }
 
-    private static void inicializarProducerKafka(String ipKafka, int puertoKafka) {
-        Properties props = new Properties();
-        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, ipKafka + ":" + puertoKafka);
-        props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
-        props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
-        props.put(ProducerConfig.ACKS_CONFIG, "1");
-        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 2000);
-
-        try {
-            producerKafka = new KafkaProducer<>(props);
-        } catch (Exception e) {
-            System.err.println("[WEB DASHBOARD] Aviso: Productor Kafka no disponible para la web (" + e.getMessage() + ")");
-        }
-    }
-
     public static void detener() {
         if (servidorHttp != null) {
             servidorHttp.stop(1);
-        }
-        if (producerKafka != null) {
-            try {
-                producerKafka.close();
-            } catch (Exception ignored) {}
         }
     }
 
@@ -335,16 +308,6 @@ public class ServidorWebCentral {
             exchange.sendResponseHeaders(200, resp.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(resp);
-            }
-        }
-    }
-
-    private static void enviarOrdenKafka(String orden) {
-        if (producerKafka != null) {
-            try {
-                producerKafka.send(new ProducerRecord<>("ordenes-riego", orden));
-            } catch (Exception e) {
-                System.err.println("[WEB DASHBOARD] Error enviando a Kafka: " + e.getMessage());
             }
         }
     }

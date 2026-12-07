@@ -79,7 +79,7 @@ public class WM_Central {
 
         // 5. Iniciar Servidor Web Dashboard (HTTP)
         int puertoWeb = (args.length >= 4) ? Integer.parseInt(args[3]) : 8081;
-        ServidorWebCentral.iniciar(puertoWeb, ipKafka, puertoKafka);
+        ServidorWebCentral.iniciar(puertoWeb);
 
         // 6. Menú interactivo por consola en hilo principal
         Scanner scanner = new Scanner(System.in);
