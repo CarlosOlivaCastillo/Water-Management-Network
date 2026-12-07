@@ -429,7 +429,7 @@ public class WM_Central {
 
     // PUNTO UNCIO DE ORDRE
     // Cualquier origen inicia o para riegos aquí
-    public static boolean iniciarRiego(String idWS, string idFO, int duración){
+    public static boolean iniciarRiego(String idWS, String idFO, int duracion) {
         procesarPeticionFO("START_RIEGO#"+ idWS + "#" + idFO + "#" + duracion);
         return GestorCentral.getInstance().estaRegando(idWS);
     }

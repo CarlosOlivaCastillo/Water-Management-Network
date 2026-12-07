@@ -241,37 +241,29 @@ public class ServidorWebCentral {
             boolean ok = false;
             String msg = "";
 
-            if ("START".equalsIgnoreCase(accion) && idWS != null) {
-                List<String> objetivos = "ALL".equalsIgnoreCase(idWS)
+            // Lista de estaciones a las que va la orden: una concreta o todas (ALL)
+            List<String> objetivos = (idWS == null) ? Collections.emptyList()
+                    : "ALL".equalsIgnoreCase(idWS)
                         ? GestorCentral.getInstance().obtenerIdsEstaciones()
                         : Collections.singletonList(idWS);
+
+            if ("START".equalsIgnoreCase(accion)) {
                 int iniciadas = 0;
                 for (String target : objetivos) {
-                    if (GestorCentral.getInstance().autorizarRiego(target, "WEB_PANEL", duracion)) {
-                        enviarOrdenKafka("INICIAR_RIEGO#" + target + "#" + duracion);
-                        registrarEvento("Orden WEB: Riego iniciado en " + target + " por " + duracion + "s");
-                        iniciadas++;
-
-                        final int d = duracion;
-                        final String ws = target;
-                        new Thread(() -> {
-                            try {
-                                Thread.sleep(d * 1000L);
-                                GestorCentral.getInstance().actualizarEstado(ws, "DISPONIBLE");
-                                enviarOrdenKafka("PARAR_RIEGO#" + ws);
-                                registrarEvento("Fin temporizado de riego WEB para " + ws);
-                            } catch (Exception ignored) {}
-                        }).start();
-                    }
+                    // La web solo PIDE el riego; Central valida, envía al Engine y pone el temporizador
+                    if (WM_Central.iniciarRiego(target, "WEB_PANEL", duracion)) iniciadas++;
                 }
                 ok = iniciadas > 0;
-                msg = ok ? "Riego activado en " + iniciadas + " estación(es)" : "Ninguna estación estaba disponible para iniciar riego";
-            } else if ("STOP".equalsIgnoreCase(accion) && idWS != null) {
-                GestorCentral.getInstance().actualizarEstado(idWS, "DISPONIBLE");
-                enviarOrdenKafka("PARAR_RIEGO#" + idWS);
-                registrarEvento("Orden WEB: Riego detenido en " + idWS);
-                ok = true;
-                msg = "Riego detenido";
+                msg = ok ? "Riego activado en " + iniciadas + " estación(es)"
+                         : "Ninguna estación estaba disponible para iniciar riego";
+            } else if ("STOP".equalsIgnoreCase(accion)) {
+                int paradas = 0;
+                for (String target : objetivos) {
+                    // Central cancela el temporizador, envía PARAR_RIEGO y avisa al FO real
+                    if (WM_Central.pararRiego(target)) paradas++;
+                }
+                ok = paradas > 0;
+                msg = ok ? "Riego detenido en " + paradas + " estación(es)" : "La estación no estaba regando";
             }
 
             String respuesta = "{\"success\":" + ok + ",\"message\":\"" + msg + "\"}";
