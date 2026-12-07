@@ -11,6 +11,10 @@ public final class GestorCentral {
             Class.forName("org.sqlite.JDBC");
             // Establecer la conexión a la base de datos
             conexionBBDD = DriverManager.getConnection("jdbc:sqlite:watermanagement.db");
+            try(Statement st = conexionBBDD.createStatement()) {
+                st.execute("PRAGMA journal_mode=WAL;");
+                st.execute("PRAGMA busy_timeout=5000;");
+            }
             crearTablasIniciales();
         } catch (ClassNotFoundException | SQLException e) {
             System.out.println("ERROR al conectar con la base de datos: " + e.getMessage());
@@ -24,18 +28,48 @@ public final class GestorCentral {
                 + "estado TEXT, "
                 + "idFO TEXT, " // PARA GUARDAR QUIEN ACTIVA EL RIEGO
                 + "duracion INTEGER DEFAULT 0, "
-                + "fecha_inicio TEXT"
+                + "fecha_inicio TEXT, "
+                + "ciudad TEXT, "
+                + "cred_hash TEXT, "
+                + "clave_aes TEXT, "
+                + "motivo_fs TEXT, "
+                + "alerta_clima INTEGER DEFAULT 0, "
+                + "pendiente_parada INTEGER DEFAULT 0"
                 + ");";
         String sqlOperarios = "CREATE TABLE IF NOT EXISTS operarios ("
                 + "idFO TEXT PRIMARY KEY, "
                 + "nombre TEXT"
                 + ");";
+        String sqlAuditoria = "CREATE TABLE IF NOT EXISTS auditoria ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + "timestamp TEXT, "
+                + "origen_ip TEXT, "
+                + "accion TEXT, "
+                + "detalle TEXT"
+                + ");";
+        String sqlRiegos = "CREATE TABLE IF NOT EXISTS riegos ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + "idWS TEXT, "
+                + "idFO TEXT, "
+                + "inicio TEXT, "
+                + "fin TEXT, "
+                + "duracion INTEGER, "
+                + "estado TEXT"
+                + ");";
         try (Statement pstmt = conexionBBDD.createStatement()) {
             pstmt.execute(sqlEstaciones);
             pstmt.execute(sqlOperarios);
-            // Asegurar columnas nuevas si la BD ya existía de versiones previas
+            pstmt.execute(sqlAuditoria);
+            pstmt.execute(sqlRiegos);
+            // Asegurar columnas nuevas si la BD ya existía
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN duracion INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN fecha_inicio TEXT"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN ciudad TEXT"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN cred_hash TEXT"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN clave_aes TEXT"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN motivo_fs TEXT"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN pendiente_parada INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
 
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_01', 'Operario Norte')");
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_02', 'Operario Sur')");
@@ -58,12 +92,13 @@ public final class GestorCentral {
 
     public synchronized boolean cargarDatos() {
         try {
+            /*
             // 1. Eliminar estaciones de prueba antiguas
             String sqlClean = "DELETE FROM estaciones WHERE idWS LIKE '%TEST%' OR idWS LIKE '%E2E%'";
             try (PreparedStatement pstmt = conexionBBDD.prepareStatement(sqlClean)) {
                 pstmt.executeUpdate();
             }
-
+            */
             // 2. Marcar estaciones como DESCONECTADA al reiniciar Central
             String com = "UPDATE estaciones SET estado = 'DESCONECTADA', idFO = NULL, duracion = 0, fecha_inicio = NULL";
             try (PreparedStatement pstmt = conexionBBDD.prepareStatement(com)) {
@@ -71,7 +106,7 @@ public final class GestorCentral {
             }
 
             // 3. Inicializar las 7 estaciones oficiales si no existen
-            String[][] estacionesBase = {
+            /*String[][] estacionesBase = {
                 {"WS_01", "Parque Central - Norte"},
                 {"WS_02", "Parque Central - Sur"},
                 {"WS_03", "Jardines del Prado"},
@@ -80,6 +115,7 @@ public final class GestorCentral {
                 {"WS_06", "Parque Fluvial Este"},
                 {"WS_07", "Vivero Municipal"}
             };
+            
 
             String sqlInsert = "INSERT OR IGNORE INTO estaciones (idWS, estado, ubicacion, idFO, duracion, fecha_inicio) VALUES (?, 'DESCONECTADA', ?, NULL, 0, NULL)";
             try (PreparedStatement pstmt = conexionBBDD.prepareStatement(sqlInsert)) {
@@ -89,6 +125,7 @@ public final class GestorCentral {
                     pstmt.executeUpdate();
                 }
             }
+            */
 
             return true;
         } catch (SQLException e) {
