@@ -427,6 +427,19 @@ public class WM_Central {
         }
     }
 
+    // PUNTO UNCIO DE ORDRE
+    // Cualquier origen inicia o para riegos aquí
+    public static boolean iniciarRiego(String idWS, string idFO, int duración){
+        procesarPeticionFO("START_RIEGO#"+ idWS + "#" + idFO + "#" + duracion);
+        return GestorCentral.getInstance().estaRegando(idWS);
+    }
+
+    public static boolean pararRiego(String idWS) {
+        if (!GestorCentral.getInstance().estaRegando(idWS)) return false;
+        procesarPeticionFO("STOP_RIEGO#" + idWS);
+        return true;
+    }
+
     public static void bloquearEstacion(String idWS) {
         if (idWS != null && idWS.equalsIgnoreCase("ALL")) {
             for (String info : GestorCentral.getInstance().obtenerEstaciones()) {
