@@ -206,6 +206,9 @@ public class WM_Central {
                         if (mensaje == null || mensaje.trim().isEmpty()) {
                             continue;
                         }
+                        // Quién y desde dónde (#5): clave = emisor (idFO o idWS), cabecera "ip" = su IP
+                        String ipOrigen = leerIpOrigen(record);
+                        System.out.println("[KAFKA <- " + record.key() + " @ " + ipOrigen + "] " + mensaje);
                         String[] ordenes = mensaje.split(";");
                         if (ordenes.length > 1) {
                             encolarDoc(ordenes, record.key());
@@ -226,6 +229,12 @@ public class WM_Central {
         }, "Hilo-ConsumidorKafkaFO");
         hiloConsumidor.setDaemon(true);
         hiloConsumidor.start();
+    }
+
+    // IP del emisor que viene en la cabecera "ip" del mensaje Kafka (#5). La usará la auditoría (#27).
+    private static String leerIpOrigen(ConsumerRecord<String, String> record) {
+        org.apache.kafka.common.header.Header h = record.headers().lastHeader(RedUtil.CABECERA_IP);
+        return (h != null) ? new String(h.value(), java.nio.charset.StandardCharsets.UTF_8) : "desconocida";
     }
 
     private static void encolarDoc(String[] ordenes, String key) {

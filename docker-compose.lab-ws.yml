@@ -5,6 +5,7 @@
 # Uso en PowerShell (apuntando al Cloud en Railway o AWS):
 #   $env:IP_CENTRAL="TU_IP_O_HOST_CENTRAL"; $env:PUERTO_CENTRAL="8080"
 #   $env:IP_KAFKA="TU_IP_O_HOST_KAFKA"; $env:PUERTO_KAFKA="9092"
+#   $env:IP_LOCAL="IP_DE_ESTE_PC"   # (#5) para que la auditoría vea la IP real y no la del contenedor
 #   docker compose -f docker-compose.lab-ws.yml up -d --build
 #
 # Para simular/resolver avería (KO/OK) o activar riego manual en WS_01:
@@ -39,6 +40,7 @@ services:
       PUERTO_KAFKA: ${PUERTO_KAFKA:-9092}
       IP_MONITOR: ws01_monitor
       PUERTO_MONITOR: 5001
+      IP_LOCAL: ${IP_LOCAL:-}   # IP real de este PC para la auditoría (#5)
     depends_on:
       - ws01_monitor
     restart: unless-stopped
@@ -65,6 +67,7 @@ services:
       PUERTO_KAFKA: ${PUERTO_KAFKA:-9092}
       IP_MONITOR: ws02_monitor
       PUERTO_MONITOR: 5002
+      IP_LOCAL: ${IP_LOCAL:-}   # IP real de este PC para la auditoría (#5)
     depends_on:
       - ws02_monitor
     restart: unless-stopped

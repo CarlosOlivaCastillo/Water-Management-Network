@@ -10,6 +10,7 @@ public class WM_FO {
     private static String ipKafka;
     private static String puertoKafka;
     private static String idFO;
+    private static String ipOrigen;   // IP de este FO, viaja en la cabecera "ip" (#5)
     private static KafkaProducer<String, String> productor;
 
     private static final String TOPIC_PETICIONES_FO = "peticiones_riego";
@@ -34,6 +35,8 @@ public class WM_FO {
         ipKafka = args[0];
         puertoKafka = args[1];
         idFO = args[2];
+        ipOrigen = RedUtil.ipLocal(ipKafka);
+        System.out.println("[WM_FO] Operario " + idFO + " con IP de origen " + ipOrigen);
 
         Properties props = new Properties();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, ipKafka + ":" + puertoKafka);
@@ -106,7 +109,7 @@ public class WM_FO {
             if (!ordenesDoc.isEmpty()) {
                 String mensajeFichero = String.join(";", ordenesDoc);
                 System.out.println("[WM_FO] Enviando lote de " + ordenesDoc.size() + " órdenes a Central...");
-                enviarKafka(mensajeFichero, idFO);
+                enviarKafka(mensajeFichero);
                 System.out.println("[WM_FO] Lote enviado. Central procesará las órdenes secuencialmente con pausas de 4s.");
             }
         } catch (FileNotFoundException e) {
@@ -118,7 +121,7 @@ public class WM_FO {
 
     public static void ejecutarTarea(String idWS, String duracion) {
         String mensaje = "START_RIEGO#" + idWS + "#" + idFO + "#" + duracion;
-        enviarKafka(mensaje, idWS);
+        enviarKafka(mensaje);
     }
 
     public static void ejecutarInteractivo() {
@@ -204,16 +207,20 @@ public class WM_FO {
 
     public static void listarEstaciones() {
         String mensaje = "LISTAR#" + idFO;
-        enviarKafka(mensaje, idFO);
+        enviarKafka(mensaje);
     }
 
     public static void stopRiego(String idWS) {
         String mensaje = "STOP_RIEGO#" + idWS + "#" + idFO;
-        enviarKafka(mensaje, idWS);
+        enviarKafka(mensaje);
     }
 
-    private static void enviarKafka(String mensaje, String key) {
-        ProducerRecord<String, String> ticket = new ProducerRecord<>(TOPIC_PETICIONES_FO, key, mensaje);
+    // Todas las peticiones del FO salen por aquí (#5):
+    //  - clave Kafka = idFO siempre (antes, en modo directo y STOP iba el idWS: bug)
+    //  - cabecera "ip" con la IP de este FO, para la auditoría ("desde dónde")
+    private static void enviarKafka(String mensaje) {
+        ProducerRecord<String, String> ticket = new ProducerRecord<>(TOPIC_PETICIONES_FO, idFO, mensaje);
+        ticket.headers().add(RedUtil.CABECERA_IP, ipOrigen.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         try {
             esperandoRespuesta = true;
             timestampUltimaPeticion = System.currentTimeMillis();

@@ -50,6 +50,9 @@ public class WM_WS_E {
     private static void arrancarEstacion(String ipKafka, String puertoKafka) {
         System.out.println("Iniciando Engine para Estación [" + idWS + "]...");
         cargarVolumenPrevio(idWS);
+        // IP de esta estación, viaja en la cabecera "ip" de sus peticiones (#5)
+        final String ipOrigen = RedUtil.ipLocal(ipKafka);
+        System.out.println("Estación [" + idWS + "] con IP de origen " + ipOrigen);
 
         // Propiedades del productor Kafka (para telemetría y acciones manuales de la estación)
         Properties producerProps = new Properties();
@@ -95,12 +98,12 @@ public class WM_WS_E {
                             System.out.println(">>> [ESTACIÓN AVERIADA] La estación [" + idWS + "] se encuentra Averiada (Monitor caído o Fuga activa). No se admiten riegos ni siquiera manualmente.");
                         } else {
                             String peticion = "START_RIEGO#" + idWS + "#CENTRAL#0";
-                            producer.send(new ProducerRecord<>("peticiones_riego", idWS, peticion));
+                            enviarPeticion(producer, peticion, ipOrigen);
                             System.out.println(">>> [MENÚ WS] Solicitud de inicio de riego manual enviada a WM_Central.");
                         }
                     } else if (entrada.equals("3") || entrada.equalsIgnoreCase("PARAR") || entrada.equalsIgnoreCase("STOP")) {
                         String peticion = "STOP_RIEGO#" + idWS + "#CENTRAL";
-                        producer.send(new ProducerRecord<>("peticiones_riego", idWS, peticion));
+                        enviarPeticion(producer, peticion, ipOrigen);
                         regando = false;
                         segundosRestantes = -1;
                         guardarVolumenPrevio(idWS);
@@ -277,6 +280,14 @@ public class WM_WS_E {
                 try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
             }
         }
+    }
+
+    // Peticiones de la estación a Central (riego manual y STOP) (#5):
+    // clave Kafka = idWS (quien envía) y cabecera "ip" con la IP de la estación, para la auditoría
+    private static void enviarPeticion(KafkaProducer<String, String> producer, String peticion, String ipOrigen) {
+        ProducerRecord<String, String> registro = new ProducerRecord<>("peticiones_riego", idWS, peticion);
+        registro.headers().add(RedUtil.CABECERA_IP, ipOrigen.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        producer.send(registro);
     }
 
     private static void guardarVolumenPrevio(String idWS) {

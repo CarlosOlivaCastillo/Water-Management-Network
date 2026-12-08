@@ -4,6 +4,7 @@
 #
 # Uso en PowerShell (apuntando al Broker Kafka en Railway o AWS):
 #   $env:IP_KAFKA="TU_IP_O_HOST_KAFKA"; $env:PUERTO_KAFKA="9092"
+#   $env:IP_LOCAL="IP_DE_ESTE_PC"   # (#5) para que la auditoría vea la IP real y no la del contenedor
 #
 #   # Terminal 1 - Operario 1 (FO_01) interactivo:
 #   docker compose -f docker-compose.lab-fo.yml run --rm fo_01
@@ -27,6 +28,7 @@ services:
       IP_KAFKA: ${IP_KAFKA:-host.docker.internal}
       PUERTO_KAFKA: ${PUERTO_KAFKA:-9092}
       ID_FO: FO_01
+      IP_LOCAL: ${IP_LOCAL:-}   # IP real de este PC para la auditoría (#5)
     volumes:
       - ./tareas.txt:/app/tareas.txt
 
@@ -42,5 +44,6 @@ services:
       IP_KAFKA: ${IP_KAFKA:-host.docker.internal}
       PUERTO_KAFKA: ${PUERTO_KAFKA:-9092}
       ID_FO: FO_02
+      IP_LOCAL: ${IP_LOCAL:-}   # IP real de este PC para la auditoría (#5)
     volumes:
       - ./tareas.txt:/app/tareas.txt
