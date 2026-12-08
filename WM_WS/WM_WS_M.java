@@ -13,6 +13,8 @@ public class WM_WS_M {
     private static int puertoCentral;
     private static String idWS;
     private static String ubicacion;
+    // Clave AES de la estación (la dará Central al autenticar en la R2, #19). De momento siempre null.
+    private static volatile String claveAES = null;
 
     public static void main(String[] args) {
         if (args.length < 4) {
@@ -129,6 +131,12 @@ public class WM_WS_M {
         try {
             DataOutputStream flujoSalida = new DataOutputStream(skEngine.getOutputStream());
             DataInputStream flujoEntrada = new DataInputStream(skEngine.getInputStream());
+
+            // Handshake (#6): el Monitor le dice al Engine qué estación es (sin respuesta)
+            flujoSalida.writeUTF(ProtocoloUtil.empaquetar("HELLO#" + idWS));
+            if (claveAES != null) {
+                flujoSalida.writeUTF(ProtocoloUtil.empaquetar("KEY#" + claveAES));
+            }
 
             while (true) {
                 Thread.sleep(1000);

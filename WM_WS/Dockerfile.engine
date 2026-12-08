@@ -15,8 +15,7 @@ COPY --from=builder /app/out/ ./
 ENV IP_KAFKA=broker \
     PUERTO_KAFKA=29092 \
     IP_MONITOR=monitor \
-    PUERTO_MONITOR=5000 \
-    ID_WS=WS_01
+    PUERTO_MONITOR=5000
 
 # Ejecutar con -i -t (stdin_open/tty en compose) para simular KO por teclado
-ENTRYPOINT ["sh", "-c", "java -cp '.:lib/*' WM_WS_E ${IP_KAFKA} ${PUERTO_KAFKA} ${IP_MONITOR} ${PUERTO_MONITOR} ${ID_WS}"]
+ENTRYPOINT ["sh", "-c", "java -cp '.:lib/*' WM_WS_E ${IP_KAFKA} ${PUERTO_KAFKA} ${IP_MONITOR} ${PUERTO_MONITOR}"]

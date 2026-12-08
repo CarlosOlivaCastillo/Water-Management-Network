@@ -21,6 +21,10 @@ public class WM_WS_E {
     private static volatile int segundosRestantes = -1; // -1 = indefinido o controlado por Central
     private static volatile double volumenAcumulado = 0.0;
     private static final double CAUDAL_ESTANDAR = 12.5; // Litros por segundo
+    // ID de la estación: ya no viene por argumento, lo envía el Monitor con HELLO#<id> (#6)
+    private static volatile String idWS = null;
+    // Clave AES de la estación: llega del Monitor con KEY#<b64> y se anula con KEY_REVOKED (se usará en la #19)
+    private static volatile String claveAES = null;
 
     static {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
@@ -29,7 +33,7 @@ public class WM_WS_E {
     public static void main(String[] args) {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
         if (args.length < 4) {
-            System.out.println("Uso: java WM_WS_E <IP_Kafka> <Puerto_Kafka> <IP_Monitor> <Puerto_Monitor> [ID_WS]");
+            System.out.println("Uso: java WM_WS_E <IP_Kafka> <Puerto_Kafka> <IP_Monitor> <Puerto_Monitor>");
             System.exit(1);
         }
 
@@ -37,8 +41,13 @@ public class WM_WS_E {
         String puertoKafka = args[1];
         String ipMonitor = args[2];
         int puertoMonitor = Integer.parseInt(args[3]);
-        String idWS = (args.length >= 5) ? args[4] : "WS_01";
 
+        // El Engine no arranca Kafka ni el menú hasta saber quién es: primero conecta con su Monitor
+        bucleMonitor(ipKafka, puertoKafka, ipMonitor, puertoMonitor);
+    }
+
+    // Arranque de la estación (#6): se llama UNA vez, cuando el Monitor ya nos ha dicho nuestro ID
+    private static void arrancarEstacion(String ipKafka, String puertoKafka) {
         System.out.println("Iniciando Engine para Estación [" + idWS + "]...");
         cargarVolumenPrevio(idWS);
 
@@ -200,8 +209,11 @@ public class WM_WS_E {
             }
         });
         hiloTelemetria.start();
+    }
 
-        // 4. Bucle continuo de conexión y reconexión con el Monitor (WM_WS_M)
+    // 4. Bucle continuo de conexión y reconexión con el Monitor (WM_WS_M)
+    private static void bucleMonitor(String ipKafka, String puertoKafka, String ipMonitor, int puertoMonitor) {
+        System.out.println("Engine esperando a su Monitor en " + ipMonitor + ":" + puertoMonitor + " para recibir su ID...");
         while (true) {
             Socket skMonitor = null;
             DataInputStream flujoEntrada = null;
@@ -211,17 +223,44 @@ public class WM_WS_E {
                 skMonitor = new Socket(ipMonitor, puertoMonitor);
                 flujoEntrada = new DataInputStream(skMonitor.getInputStream());
                 flujoSalida = new DataOutputStream(skMonitor.getOutputStream());
+
+                // Handshake (#6): lo primero que manda el Monitor es HELLO#<idWS>
+                String hello = ProtocoloUtil.desempaquetar(flujoEntrada.readUTF());
+                if (hello == null || !hello.startsWith("HELLO#")) {
+                    throw new IOException("Handshake inválido, se esperaba HELLO y llegó: " + hello);
+                }
+                String idRecibido = hello.substring("HELLO#".length()).trim();
+
+                if (idWS == null) {
+                    // Primera conexión: adoptamos el ID y ya podemos arrancar Kafka, menú y telemetría
+                    idWS = idRecibido;
+                    arrancarEstacion(ipKafka, puertoKafka);
+                } else if (!idWS.equals(idRecibido)) {
+                    // Reconexión a un Monitor de OTRA estación: no la aceptamos
+                    throw new IOException("Este Engine es [" + idWS + "] y el Monitor dice ser [" + idRecibido + "]");
+                }
+
                 monitorConectado = true;
                 System.out.println("Conectado al Monitor [" + idWS + "] en " + ipMonitor + ":" + puertoMonitor + ".");
 
                 while (true) {
                     String peticionTrama = flujoEntrada.readUTF();
                     String peticion = ProtocoloUtil.desempaquetar(peticionTrama);
+                    if (peticion == null) continue;
 
                     if (peticion.equals("STATUS_CHECK")) {
+                        // Único mensaje con respuesta: el Monitor espera OK/KO
                         String respuesta = averiaSimulada ? "KO" : "OK";
                         String respuestaTrama = ProtocoloUtil.empaquetar(respuesta);
                         flujoSalida.writeUTF(respuestaTrama);
+                    } else if (peticion.startsWith("KEY#")) {
+                        // Preparado para la #19: el Monitor nos pasa la clave AES de la estación (sin respuesta)
+                        claveAES = peticion.substring("KEY#".length());
+                        System.out.println(">>> [SEGURIDAD] Clave de cifrado recibida del Monitor para [" + idWS + "].");
+                    } else if (peticion.equals("KEY_REVOKED")) {
+                        // Preparado para la #20: Central revocó la clave (sin respuesta)
+                        claveAES = null;
+                        System.out.println(">>> [SEGURIDAD] Clave revocada para [" + idWS + "]. Sin clave hasta re-autenticar.");
                     }
                 }
             } catch (Exception e) {

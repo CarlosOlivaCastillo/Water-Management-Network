@@ -121,12 +121,12 @@ powershell -ExecutionPolicy Bypass -File .\1_LAB_ESTACIONES.ps1
 * **En Windows (separador `;`):**
   ```powershell
   java -cp "out/ws;lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp "out/ws;lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
+  java -cp "out/ws;lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001   # el ID lo recibe del Monitor (HELLO)
   ```
 * **En Ubuntu / Linux (separador `:`):**
   ```bash
   java -cp "out/ws:lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp "out/ws:lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001 WS_01
+  java -cp "out/ws:lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001   # el ID lo recibe del Monitor (HELLO)
   ```
 
 ---

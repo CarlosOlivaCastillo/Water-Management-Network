@@ -77,7 +77,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws01_monitor
       PUERTO_MONITOR: 5001
-      ID_WS: WS_01
     depends_on:
       - broker
       - ws01_monitor
@@ -109,7 +108,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws02_monitor
       PUERTO_MONITOR: 5002
-      ID_WS: WS_02
     depends_on:
       - broker
       - ws02_monitor
@@ -141,7 +139,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws03_monitor
       PUERTO_MONITOR: 5003
-      ID_WS: WS_03
     depends_on:
       - broker
       - ws03_monitor
@@ -173,7 +170,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws04_monitor
       PUERTO_MONITOR: 5004
-      ID_WS: WS_04
     depends_on:
       - broker
       - ws04_monitor
@@ -205,7 +201,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws05_monitor
       PUERTO_MONITOR: 5005
-      ID_WS: WS_05
     depends_on:
       - broker
       - ws05_monitor
@@ -237,7 +232,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws06_monitor
       PUERTO_MONITOR: 5006
-      ID_WS: WS_06
     depends_on:
       - broker
       - ws06_monitor
@@ -269,7 +263,6 @@ services:
       PUERTO_KAFKA: 29092
       IP_MONITOR: ws07_monitor
       PUERTO_MONITOR: 5007
-      ID_WS: WS_07
     depends_on:
       - broker
       - ws07_monitor
