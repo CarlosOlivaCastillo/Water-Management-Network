@@ -587,4 +587,64 @@ public final class GestorCentral {
         }
         return estaciones;
     }
+
+    public synchronized List<Map<String, Object>> obtenerOperarios() {
+        List<Map<String, Object>> lista = new ArrayList<>();
+        String sql = "SELECT idFO, nombre FROM operarios";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Map<String, Object> mapa = new LinkedHashMap<>();
+                mapa.put("idFO", rs.getString("idFO"));
+                mapa.put("nombre", rs.getString("nombre"));
+                lista.add(mapa);
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR obtenerOperarios: " + e.getMessage());
+        }
+        return lista;
+    }
+
+    public synchronized List<Map<String, Object>> obtenerRiegosActivos() {
+        List<Map<String, Object>> lista = new ArrayList<>();
+        String sql = "SELECT id, idWS, idFO, inicio, duracion, estado FROM riegos WHERE estado = 'REGANDO'";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Map<String, Object> mapa = new LinkedHashMap<>();
+                mapa.put("id", rs.getInt("id"));
+                mapa.put("idWS", rs.getString("idWS"));
+                mapa.put("idFO", rs.getString("idFO"));
+                mapa.put("inicio", rs.getString("inicio"));
+                mapa.put("duracion", rs.getInt("duracion"));
+                mapa.put("estado", rs.getString("estado"));
+                lista.add(mapa);
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR obtenerRiegosActivos: " + e.getMessage());
+        }
+        return lista;
+    }
+
+    public synchronized List<Map<String, Object>> obtenerAuditoria(int limit) {
+        List<Map<String, Object>> lista = new ArrayList<>();
+        String sql = "SELECT id, timestamp, origen_ip, accion, detalle FROM auditoria ORDER BY id DESC LIMIT ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
+            ps.setInt(1, limit);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Map<String, Object> mapa = new LinkedHashMap<>();
+                    mapa.put("id", rs.getInt("id"));
+                    mapa.put("timestamp", rs.getString("timestamp"));
+                    mapa.put("origen_ip", rs.getString("origen_ip"));
+                    mapa.put("accion", rs.getString("accion"));
+                    mapa.put("detalle", rs.getString("detalle"));
+                    lista.add(mapa);
+                }
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR obtenerAuditoria: " + e.getMessage());
+        }
+        return lista;
+    }
 }
