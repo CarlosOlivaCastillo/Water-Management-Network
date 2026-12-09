@@ -13,4 +13,5 @@ compilar() {   # $1 = carpeta de salida, $2 = carpeta del módulo
 compilar central WM_Central
 compilar ws      WM_WS
 compilar fo      WM_FO
-echo "OK -> out/central out/ws out/fo"
+compilar registry WM_Registry
+echo "OK -> out/central out/ws out/fo out/registry"

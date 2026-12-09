@@ -1,5 +1,5 @@
 # ==============================================================================
-# ESCENARIO CLOUD (Railway / AWS EC2): WM_Central + Base de Datos SQLite + Kafka
+# ESCENARIO CLOUD (Railway / AWS EC2): WM_Central + WM_Registry + BD SQLite + Kafka
 # Uso:
 #   export IP_PUBLICA_CLOUD=<TU_IP_PUBLICA_AWS_O_HOST>
 #   docker compose -f docker-compose.cloud.yml up -d --build
@@ -37,8 +37,25 @@ services:
       PUERTO_CENTRAL: 8080
       IP_KAFKA: broker
       PUERTO_KAFKA: 29092
+      RUTA_BD: /datos/watermanagement.db
     volumes:
-      - ./watermanagement.db:/app/watermanagement.db
+      # Carpeta entera (no solo el .db): con WAL SQLite crea también -wal y -shm al lado
+      - ./datos:/datos
     depends_on:
       - broker
+    restart: unless-stopped
+
+  registry:
+    image: wm-registry:latest
+    build:
+      context: .
+      dockerfile: WM_Registry/Dockerfile
+    container_name: wm_registry
+    ports:
+      - "8090:8090" # API REST del Registry (HTTPS a partir de la #15)
+    environment:
+      PUERTO_REGISTRY: 8090
+      RUTA_BD: /datos/watermanagement.db
+    volumes:
+      - ./datos:/datos   # misma carpeta que central (D2)
     restart: unless-stopped

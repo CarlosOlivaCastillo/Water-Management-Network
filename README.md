@@ -34,6 +34,7 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 | Componente | Dónde se ejecuta | Puertos que escucha | A qué IP se conecta |
 | :--- | :--- | :--- | :--- |
 | **`WM_Central` + `SQLite` + `Kafka`** | **Ordenador 1** *(o instancia AWS EC2)* | **`8080`** (Sockets TCP)<br>**`8081`** (Dashboard Web HTTP)<br>**`9092`** (Broker Kafka) | Escucha conexiones entrantes (`0.0.0.0`). Anuncia su propia IP (`<IP_CENTRAL>`) en Kafka. |
+| **`WM_Registry`** *(API REST de estaciones)* | **Ordenador 1** *(junto a Central: comparten la BD)* | **`8090`** (HTTP REST) | Solo recibe peticiones. Usa el mismo fichero SQLite que Central (volumen `/datos`). |
 | **Estaciones (`WM_WS_M` + `WM_WS_E`)** | **Ordenador 2** *(PC Lab Estaciones)* | `5001` (`WS_01`), `5002` (`WS_02`)... *(comunicación interna M <-> E)* | Se conecta a **`<IP_CENTRAL>:8080`** (Sockets) y **`<IP_CENTRAL>:9092`** (Kafka). |
 | **Operarios (`WM_FO 1` y `WM_FO 2`)** | **Ordenador 3** *(PC Lab Operarios)* | Ninguno *(cliente Kafka)* | Se conecta a **`<IP_CENTRAL>:9092`** (Kafka). |
 
@@ -163,7 +164,11 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
    ```powershell
    docker compose up -d --build
    ```
-   *(Abre `http://localhost:8081` y verás las 7 estaciones en verde `DISPONIBLE`).*
+   La BD empieza **vacía**: una estación solo puede conectarse si antes se da de alta en el Registry (si no, Central responde `<NACK>` y el monitor se reintenta solo). Dalas de alta:
+   ```bash
+   for i in 1 2 3 4 5 6 7; do curl -s -X POST localhost:8090/registry/ws -d "{\"idWS\":\"WS_0$i\",\"ubicacion\":\"Estación $i\",\"ciudad\":\"Alicante\"}"; echo; done
+   ```
+   *(En unos segundos, `http://localhost:8081` mostrará las 7 estaciones en verde `DISPONIBLE`).*
 
 2. **O en 4 terminales Java locales con 1 clic (`arrancar_todo.ps1`)**:
    ```powershell
@@ -175,6 +180,29 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\arrancar_7_estaciones.ps1
    ```
+
+---
+
+## 📇 WM_Registry: API REST de estaciones (`:8090`)
+
+Una estación solo existe si se da de alta aquí. En el alta se genera su **token**: se muestra **una sola vez** y en la BD solo queda su hash SHA-256.
+
+| Acción | Petición | Respuestas |
+| :--- | :--- | :--- |
+| Alta | `POST /registry/ws` `{"idWS","ubicacion","ciudad"}` | `201` + `Location` + token · `400` datos no válidos · `409` ya existe |
+| Consulta | `GET /registry/ws/{id}` | `200` `{idWS,ubicacion,ciudad,estado}` · `404` |
+| Modificar | `PUT /registry/ws/{id}` `{"ubicacion"?,"ciudad"?}` | `200` · `400` · `404` |
+| Baja | `DELETE /registry/ws/{id}` | `204` · `404` · `409` si está regando |
+
+```bash
+curl -i -X POST localhost:8090/registry/ws -d '{"idWS":"WS_01","ubicacion":"Parque Central - Norte","ciudad":"Alicante"}'
+curl -i localhost:8090/registry/ws/WS_01
+curl -i -X PUT localhost:8090/registry/ws/WS_01 -d '{"ciudad":"Elche"}'
+curl -i -X DELETE localhost:8090/registry/ws/WS_01
+```
+*(En PowerShell usa `curl.exe` en lugar de `curl`).* Sin Docker: `java -cp "out/registry;lib/*" WM_Registry 8090 watermanagement.db` (en Linux, `:` en vez de `;`), lanzado desde la misma carpeta que Central para que compartan el `.db`.
+
+Batería automática (sistema levantado con `registry`): `bash pruebas/smoke.sh`.
 
 ---
 

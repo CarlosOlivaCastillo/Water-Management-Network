@@ -14,4 +14,5 @@ function Compilar($salida, $modulo) {
 Compilar central WM_Central
 Compilar ws      WM_WS
 Compilar fo      WM_FO
-Write-Host "OK -> out\central out\ws out\fo" -ForegroundColor Green
+Compilar registry WM_Registry
+Write-Host "OK -> out\central out\ws out\fo out\registry" -ForegroundColor Green

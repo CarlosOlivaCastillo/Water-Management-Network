@@ -10,7 +10,9 @@ public final class GestorCentral {
             // Cargar el driver JDBC
             Class.forName("org.sqlite.JDBC");
             // Establecer la conexión a la base de datos
-            conexionBBDD = DriverManager.getConnection("jdbc:sqlite:watermanagement.db");
+            // RUTA_BD: fichero compartido con WM_Registry (D2). En Docker apunta al volumen común.
+            String rutaBD = System.getenv().getOrDefault("RUTA_BD", "watermanagement.db");
+            conexionBBDD = DriverManager.getConnection("jdbc:sqlite:" + rutaBD);
             try(Statement st = conexionBBDD.createStatement()) {
                 st.execute("PRAGMA journal_mode=WAL;");
                 st.execute("PRAGMA busy_timeout=5000;");

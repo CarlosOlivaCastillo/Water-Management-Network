@@ -41,8 +41,30 @@ services:
       PUERTO_CENTRAL: 8080
       IP_KAFKA: broker
       PUERTO_KAFKA: 29092
+      RUTA_BD: /datos/watermanagement.db
+    volumes:
+      - bd_central:/datos   # misma BD que wm_registry (D2)
     depends_on:
       - broker
+    restart: unless-stopped
+
+  # ==========================================
+  # REGISTRY (API REST alta/baja de estaciones, #12)
+  # Comparte el fichero SQLite con central por el volumen bd_central
+  # ==========================================
+  registry:
+    image: wm-registry:latest
+    build:
+      context: .
+      dockerfile: WM_Registry/Dockerfile
+    container_name: wm_registry
+    ports:
+      - "8090:8090"
+    environment:
+      PUERTO_REGISTRY: 8090
+      RUTA_BD: /datos/watermanagement.db
+    volumes:
+      - bd_central:/datos
     restart: unless-stopped
 
   # ==========================================
@@ -291,3 +313,6 @@ services:
     depends_on:
       - central
       - broker
+
+volumes:
+  bd_central:   # BD SQLite compartida por central y registry
