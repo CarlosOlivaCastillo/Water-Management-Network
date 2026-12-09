@@ -13,6 +13,7 @@ import java.util.Scanner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.*;
 
 public class WM_WS_M {
     private static volatile boolean enFuga = false;
@@ -127,23 +128,35 @@ public class WM_WS_M {
         synchronized (lockCentral) {
             try {
                 cerrarSocketCentral();
-                skCentral = new Socket();
-                skCentral.connect(new InetSocketAddress(ipCentral, puertoCentral), 2000);
+                SSLContext ctx = TlsUtil.contextoCliente();
+                SSLSocket sslSk = (SSLSocket) ctx.getSocketFactory().createSocket();
+                sslSk.connect(new InetSocketAddress(ipCentral, puertoCentral), 5000);
+                sslSk.startHandshake();
+                skCentral = sslSk;
                 skCentral.setSoTimeout(3000);
                 salidaCentral = new DataOutputStream(skCentral.getOutputStream());
                 entradaCentral = new DataInputStream(skCentral.getInputStream());
 
                 // #16 (pendiente): aquí irá AUTH#id#token por SSLSocket y Central devolverá la clave AES.
-                String mensajeRegistro = "REGISTRO#" + idWS + "#" + ubicacion;
+                if (token == null) {
+                    System.out.println("[ERROR] Sin token de Registry. Da de alta la estación primero.");
+                    centralConectada = false;
+                    cerrarSocketCentral();
+                    return;
+                }
+                String mensajeRegistro = "AUTH#" + idWS + "#" + token;
                 salidaCentral.writeUTF(ProtocoloUtil.empaquetar(mensajeRegistro));
                 String ackTrama = entradaCentral.readUTF();
                 String ack = ProtocoloUtil.desempaquetar(ackTrama);
 
-                if ("<NACK>".equals(ack.trim())) {
-                    System.out.println("[ERROR] Autenticación DENEGADA por WM_Central (<NACK>): La estación [" + idWS + "] no está registrada en la base de datos.");
+                if (ack.startsWith("<NACK>")) {
+                    System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack);
                     centralConectada = false;
                     cerrarSocketCentral();
                     return;
+                }
+                if (ack.startsWith("<ACK>#")) {
+                    claveAES = ack.substring("<ACK>#".length()).trim(); // declara private static volatile String claveAES = null; arriba
                 }
 
                 centralConectada = true;

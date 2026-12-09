@@ -244,6 +244,14 @@ public final class GestorCentral {
                 }
                 break;
             }
+            case "AUTH": {
+                if(partes.length == 3) {
+                    String idWS = partes[1].trim();
+                    String token = partes[2].trim();
+                    return autenticarConToken(idWS, token);
+                }
+            }
+
             default: {
                 esvalido = false;
                 break;
@@ -646,5 +654,37 @@ public final class GestorCentral {
             System.out.println("ERROR obtenerAuditoria: " + e.getMessage());
         }
         return lista;
+    }
+
+    public synchronized String autenticarConToken(String idWS, String token) {
+        String sql = "SELECT cred_hash FROM estaciones WHERE idWS = ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
+            ps.setString(1, idWS);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return "<NACK>#NO_REGISTRADA";
+                }
+                String credHash = rs.getString("cred_hash");
+                if (!CredencialUtil.coincide(token, credHash)) {
+                    return "<NACK>#CRED_INVALIDA";
+                }
+            }
+            // Generar clave AES-256 única para esta WS
+            javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance("AES");
+            kg.init(256);
+            String claveAes = java.util.Base64.getEncoder().encodeToString(kg.generateKey().getEncoded());
+
+            String upd = "UPDATE estaciones SET clave_aes = ?, idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
+            try (PreparedStatement up = conexionBBDD.prepareStatement(upd)) {
+                up.setString(1, claveAes);
+                up.setString(2, idWS);
+                up.executeUpdate();
+            }
+            cambiarEstado(idWS, "DISPONIBLE", null);
+            return "<ACK>#" + claveAes;
+        } catch (Exception e) {
+            System.out.println("Error en autenticarConToken: " + e.getMessage());
+            return "<NACK>#ERROR_INTERNO";
+        }
     }
 }

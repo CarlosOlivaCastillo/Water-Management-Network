@@ -3,6 +3,8 @@ import java.net.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.*;
 
 import org.apache.kafka.clients.consumer.*;
 import org.apache.kafka.clients.producer.*;
@@ -151,7 +153,8 @@ public class WM_Central {
 
     public static void iniciarServidorSockets(int puerto) {
         try {
-            skServidor = new ServerSocket(puerto);
+            SSLContext ctx = TlsUtil.contextoServidor();
+            skServidor = ctx.getServerSocketFactory().createServerSocket(puerto);
             System.out.println("[SOCKETS] Servidor escuchando en el puerto " + puerto + " para peticiones de clientes (WS_M, WM_FO).");
 
             while (ejecutando && !skServidor.isClosed()) {
@@ -166,7 +169,7 @@ public class WM_Central {
                     System.err.println("[SOCKETS] Error al aceptar cliente: " + e.getMessage());
                 }
             }
-        } catch (IOException e) {
+        } catch (Exception e) {
             System.err.println("[SOCKETS] Error fatal al iniciar ServerSocket en puerto " + puerto + ": " + e.getMessage());
         }
     }
