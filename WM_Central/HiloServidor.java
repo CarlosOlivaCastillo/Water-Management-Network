@@ -71,7 +71,8 @@ class HiloServidor extends Thread {
             if (esMonitor && idWS != null) {
                 boolean estabaRegando = gestorCentral.estaRegando(idWS);
                 String operario = gestorCentral.obtenerOperario(idWS);
-                gestorCentral.actualizarEstado(idWS, "DESCONECTADA");
+                // gestorCentral.actualizarEstado(idWS, "DESCONECTADA");
+                gestorCentral.cambiarEstado(idWS, "DESCONECTADA", null);
                 if (estabaRegando) {
                     WM_Central.pararRiegoPorCaidaMonitor(idWS, operario);
                 }

@@ -199,7 +199,8 @@ public final class GestorCentral {
                     String idWS = partes[1].trim();
                     String actual = estaRegando(idWS) ? "R" : "D";
                     String operario = obtenerOperario(idWS);
-                    esvalido = actualizarEstado(idWS, "FUGA");
+                    // esvalido = actualizarEstado(idWS, "FUGA");
+                    esvalido = cambiarEstado(idWS, "FUGA", null);
                     String res = esvalido ? "<ACK>" : "<NACK>";
                     return res + "#" + actual + (operario != null ? "#" + operario : "");
                 }
@@ -216,7 +217,8 @@ public final class GestorCentral {
             case "DESCONEXION": {
                 if (partes.length == 2) {
                     String idWS = partes[1].trim();
-                    esvalido = actualizarEstado(idWS, "DESCONECTADA");
+                    // esvalido = actualizarEstado(idWS, "DESCONECTADA");
+                    esvalido = cambiarEstado(idWS, "DESCONECTADA", null);
                 }
                 break;
             }
@@ -224,7 +226,8 @@ public final class GestorCentral {
                 if (partes.length == 2) {
                     String idWS = partes[1].trim();
                     String actual = estaRegando(idWS) ? "R" : "D";
-                    esvalido = actualizarEstado(idWS, "FUERA_DE_SERVICIO");
+                    // esvalido = actualizarEstado(idWS, "FUERA_DE_SERVICIO");
+                    esvalido = cambiarEstado(idWS, "FUERA_DE_SERVICIO", "CENTRAL");
                     String res = esvalido ? "<ACK>" : "<NACK>";
                     return res + "#" + actual;
                 }
@@ -234,7 +237,8 @@ public final class GestorCentral {
             case "FIN_FUGA": {
                 if (partes.length == 2) {
                     String idWS = partes[1].trim();
-                    esvalido = actualizarEstado(idWS, "DISPONIBLE");
+                    // esvalido = actualizarEstado(idWS, "DISPONIBLE");
+                    esvalido = cambiarEstado(idWS, "DISPONIBLE", null);
                 }
                 break;
             }
@@ -304,7 +308,7 @@ public final class GestorCentral {
             return false;
         }
     }
-
+    /*
     public synchronized boolean actualizarEstado(String idWS, String estado) {
         String com = "UPDATE estaciones SET estado = ?, "
                 + "idFO = CASE WHEN ? IN ('DISPONIBLE', 'DESCONECTADA', 'FUERA_DE_SERVICIO', 'FUERA DE SERVICIO', 'FUGA') THEN NULL ELSE idFO END, "
@@ -322,6 +326,72 @@ public final class GestorCentral {
             return false;
         }
     }
+    */
+
+    public synchronized boolean cambiarEstado(String idWS, String nuevo, String motivo){
+        String select = "SELECT estado, motivo_fs, alerta_clima, pendiente_parada FROM estaciones WHERE idWS = ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sqlSelect)) {
+            ps.setString(1, idWS);
+            ResultSet rs = ps.executeQuery();
+            if (!rs.next()) return false;
+
+            String actual = rs.getString("estado");
+            String motivoFsActual = rs.getString("motivo_fs");
+            int alertaClima = rs.getString("alerta_clima") != null ? rs.getInt("alerta_clima") : 0;
+            int pendienteParada = rs.getInt("pendiente_parada");
+
+            // Si está REGANDO y se pide FUERA_DE_SERVICIO -> marcar pendiente_parada
+            if ("REGANDO".equals(actual) && "FUERA_DE_SERVICIO".equals(nuevo)) {
+                String sqlPend = "UPDATE estaciones SET pendiente_parada = 1, motivo_fs = ? WHERE idWS = ?";
+                try (PreparedStatement up = conexionBBDD.prepareStatement(sqlPend)) {
+                    up.setString(1, motivo);
+                    up.setString(2, idWS);
+                    return up.executeUpdate() > 0;
+                }
+            }
+
+            // Si termina de REGAR y tenía pendiente_parada -> pasa a FS
+            if ("REGANDO".equals(actual) && "DISPONIBLE".equals(nuevo) && pendienteParada == 1) {
+                nuevo = "FUERA_DE_SERVICIO";
+                motivo = motivoFsActual;
+            }
+
+            // Si estaba en FUERA_DE_SERVICIO y pasa a DISPONIBLE
+            if ("FUERA_DE_SERVICIO".equals(actual) && "DISPONIBLE".equals(nuevo)) {
+                // No reactivar por CLIMA si el motivo no era CLIMA
+                if ("CLIMA".equals(motivo) && motivoFsActual != null && !"CLIMA".equals(motivoFsActual)) {
+                    return false;
+                }
+                // No pasar a DISPONIBLE si sigue la alerta de CLIMA
+                if (alertaClima == 1 && !"CLIMA".equals(motivo)) {
+                    return false;
+                }
+            }
+            String sqlUpd = "UPDATE estaciones SET estado = ?, motivo_fs = ?, pendiente_parada = ? WHERE idWS = ?";
+            try (PreparedStatement up = conexionBBDD.prepareStatement(sqlUpd)) {
+                up.setString(1, nuevo);
+                if ("FUERA_DE_SERVICIO".equals(nuevo)) {
+                    up.setString(2, motivo);
+                    up.setInt(3, 0);
+                } else if ("DISPONIBLE".equals(nuevo)) {
+                    up.setNull(2, Types.VARCHAR);
+                    up.setInt(3, 0);
+                } else {
+                    up.setString(2, motivoFsActual);
+                    up.setInt(3, pendienteParada);
+                }
+                up.setString(4, idWS);
+                return up.executeUpdate() > 0;
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR en cambiarEstado: " + e.getMessage());
+            return false;
+        }
+    }
+
+
+
+
 
     public synchronized boolean estaDisponible(String idWS) {
         String com = "SELECT estado FROM estaciones WHERE idWS = ?";
