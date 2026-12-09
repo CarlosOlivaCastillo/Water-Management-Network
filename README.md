@@ -19,10 +19,13 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 | `WM_Central/` | `WM_Central`, `GestorCentral`, `HiloServidor`, `ServidorWebCentral` + `Dockerfile` |
 | `WM_WS/` | `WM_WS_M` (Monitor), `WM_WS_E` (Engine) + `Dockerfile.monitor` y `Dockerfile.engine` |
 | `WM_FO/` | `WM_FO` + `Dockerfile` |
-| `common/` | Clases compartidas por varios módulos (`ProtocoloUtil`) |
+| `WM_Registry/` | `WM_Registry` (API REST por HTTPS de alta/baja de estaciones) + `Dockerfile` |
+| `common/` | Clases compartidas por varios módulos (`ProtocoloUtil`, `RedUtil`, `CredencialUtil`, `TlsUtil`) |
+| `certs/` | `generar.sh` / `generar.ps1`: crean el certificado autofirmado (los `.p12` y `.pem` no se suben a GitHub) |
+| `pruebas/` | `smoke.sh`: batería automática de pruebas |
 | `lib/` | Librerías de terceros (Kafka, SLF4J, SQLite JDBC) |
 
-* **Compilar (JDK 17):** `./build.sh` en Linux o `.\build.ps1` en Windows. Genera `out/central`, `out/ws` y `out/fo`.
+* **Compilar (JDK 17):** `./build.sh` en Linux o `.\build.ps1` en Windows. Genera `out/central`, `out/ws`, `out/fo` y `out/registry`.
 * **Docker:** cada `Dockerfile` se construye **desde la raíz** del repo, p. ej. `docker build -f WM_Central/Dockerfile -t wm-central .`
 
 ---
@@ -34,7 +37,7 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 | Componente | Dónde se ejecuta | Puertos que escucha | A qué IP se conecta |
 | :--- | :--- | :--- | :--- |
 | **`WM_Central` + `SQLite` + `Kafka`** | **Ordenador 1** *(o instancia AWS EC2)* | **`8080`** (Sockets TCP)<br>**`8081`** (Dashboard Web HTTP)<br>**`9092`** (Broker Kafka) | Escucha conexiones entrantes (`0.0.0.0`). Anuncia su propia IP (`<IP_CENTRAL>`) en Kafka. |
-| **`WM_Registry`** *(API REST de estaciones)* | **Ordenador 1** *(junto a Central: comparten la BD)* | **`8090`** (HTTP REST) | Solo recibe peticiones. Usa el mismo fichero SQLite que Central (volumen `/datos`). |
+| **`WM_Registry`** *(API REST de estaciones)* | **Ordenador 1** *(junto a Central: comparten la BD)* | **`8090`** (HTTPS REST) | Solo recibe peticiones. Usa el mismo fichero SQLite que Central (volumen `/datos`). |
 | **Estaciones (`WM_WS_M` + `WM_WS_E`)** | **Ordenador 2** *(PC Lab Estaciones)* | `5001` (`WS_01`), `5002` (`WS_02`)... *(comunicación interna M <-> E)* | Se conecta a **`<IP_CENTRAL>:8080`** (Sockets) y **`<IP_CENTRAL>:9092`** (Kafka). |
 | **Operarios (`WM_FO 1` y `WM_FO 2`)** | **Ordenador 3** *(PC Lab Operarios)* | Ninguno *(cliente Kafka)* | Se conecta a **`<IP_CENTRAL>:9092`** (Kafka). |
 
@@ -60,8 +63,10 @@ powershell -ExecutionPolicy Bypass -File .\lab_pc1_central.ps1
 2. Ejecuta:
    ```powershell
    $env:IP_PUBLICA_HOST="172.20.43.100"   # <-- Pon aquí la IP del Ordenador 1
+   powershell -ExecutionPolicy Bypass -File .\certs\generar.ps1 172.20.43.100   # certificado válido para esa IP
    docker compose -f docker-compose.cloud.yml up -d --build
    ```
+   Copia **`certs/wm-truststore.p12`** a la carpeta `certs/` del Ordenador de Estaciones (ver [Certificados](#-certificados-https-y-menú-del-monitor-r2)).
 3. Abre el **Dashboard Web** en cualquier navegador: **`http://172.20.43.100:8081`**
 
 #### Opción 1C — Si el Ordenador 1 es tu Instancia Cloud en AWS EC2 (`Cloud-WM`):
@@ -115,10 +120,13 @@ powershell -ExecutionPolicy Bypass -File .\1_LAB_ESTACIONES.ps1
      * `[ENGINE WS_02] - PULSA ENTER PARA FUGA`
   3. Deja abierto un **menú rápido de corrección** para:
      * `[1]` Desplegar al vuelo una nueva estación `WS_03`.
-     * `[2]` Lanzar una estación NO registrada (`WS_99`) para demostrar el rechazo `<NACK>`.
+     * `[2]` Lanzar una estación nueva (`WS_99`) sin dar de alta: no puede conectarse hasta que se registre desde su menú.
      * `[3]` / `[4]` Reabrir un Monitor o un Engine tras haberlo cerrado con `Ctrl+C`.
 
+  4. **R2:** en la ventana de cada Monitor, pulsa **`1`** (Alta en Registry) y **`3`** (Autenticar en Central).
+
 #### Opción B — Con Comandos Manuales en Java:
+Monitor: `WM_WS_M <Puerto_Engine> <IP_Central> <Puerto_Central> <ID_WS> [Ubicacion] [Ciudad] [IP_Registry] [Puerto_Registry]` *(por defecto: `Alicante`, la IP de Central y `8090`)*.
 * **En Windows (separador `;`):**
   ```powershell
   java -cp "out/ws;lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
@@ -164,11 +172,9 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
    ```powershell
    docker compose up -d --build
    ```
-   La BD empieza **vacía**: una estación solo puede conectarse si antes se da de alta en el Registry (si no, Central responde `<NACK>` y el monitor se reintenta solo). Dalas de alta:
-   ```bash
-   for i in 1 2 3 4 5 6 7; do curl -s -X POST localhost:8090/registry/ws -d "{\"idWS\":\"WS_0$i\",\"ubicacion\":\"Estación $i\",\"ciudad\":\"Alicante\"}"; echo; done
-   ```
-   *(En unos segundos, `http://localhost:8081` mostrará las 7 estaciones en verde `DISPONIBLE`).*
+   Antes, **una sola vez**, genera los certificados: `bash certs/generar.sh` (o `.\certs\generar.ps1`).
+   La BD empieza **vacía**. En este compose los monitores llevan `AUTO_ALTA: 1`: se dan de alta solos en el Registry (HTTPS), guardan su token y se autentican. En unos segundos `http://localhost:8081` muestra las 7 estaciones en verde `DISPONIBLE`.
+   Para hacerlo a mano (como en la defensa), quita `AUTO_ALTA` de una estación y usa su menú: `docker attach ws01_monitor` → `1` Alta, `3` Autenticar *(salir sin pararlo: `Ctrl+P`, `Ctrl+Q`)*.
 
 2. **O en 4 terminales Java locales con 1 clic (`arrancar_todo.ps1`)**:
    ```powershell
@@ -183,9 +189,9 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
 
 ---
 
-## 📇 WM_Registry: API REST de estaciones (`:8090`)
+## 📇 WM_Registry: API REST de estaciones (HTTPS `:8090`)
 
-Una estación solo existe si se da de alta aquí. En el alta se genera su **token**: se muestra **una sola vez** y en la BD solo queda su hash SHA-256.
+Una estación solo existe si se da de alta aquí. En el alta se genera su **token**: se muestra **una sola vez** y en la BD solo queda su hash SHA-256. El Registry **solo habla HTTPS**.
 
 | Acción | Petición | Respuestas |
 | :--- | :--- | :--- |
@@ -194,13 +200,38 @@ Una estación solo existe si se da de alta aquí. En el alta se genera su **toke
 | Modificar | `PUT /registry/ws/{id}` `{"ubicacion"?,"ciudad"?}` | `200` · `400` · `404` |
 | Baja | `DELETE /registry/ws/{id}` | `204` · `404` · `409` si está regando |
 
+Lo normal es usarlo desde el **menú del Monitor**. A mano, con `curl` (`--cacert` = fíate solo de nuestro certificado):
 ```bash
-curl -i -X POST localhost:8090/registry/ws -d '{"idWS":"WS_01","ubicacion":"Parque Central - Norte","ciudad":"Alicante"}'
-curl -i localhost:8090/registry/ws/WS_01
-curl -i -X PUT localhost:8090/registry/ws/WS_01 -d '{"ciudad":"Elche"}'
-curl -i -X DELETE localhost:8090/registry/ws/WS_01
+curl -i --cacert certs/wm-cert.pem https://localhost:8090/registry/ws/WS_01
+curl -i --cacert certs/wm-cert.pem -X PUT https://localhost:8090/registry/ws/WS_01 -d '{"ciudad":"Elche"}'
+curl -i --cacert certs/wm-cert.pem -X POST https://localhost:8090/registry/ws -d '{"idWS":"WS_08","ubicacion":"Parque Nuevo","ciudad":"Alicante"}'
+curl -i --cacert certs/wm-cert.pem -X DELETE https://localhost:8090/registry/ws/WS_08
 ```
-*(En PowerShell usa `curl.exe` en lugar de `curl`).* Sin Docker: `java -cp "out/registry;lib/*" WM_Registry 8090 watermanagement.db` (en Linux, `:` en vez de `;`), lanzado desde la misma carpeta que Central para que compartan el `.db`.
+*(En PowerShell usa `curl.exe`).* Sin Docker: `java -cp "out/registry;lib/*" WM_Registry 8090 watermanagement.db` (en Linux, `:` en vez de `;`), lanzado desde la raíz del repo, la misma carpeta que Central, para que compartan el `.db` y encuentre `certs/`.
+
+## 🔐 Certificados HTTPS y menú del Monitor (R2)
+
+**1. Generar el certificado (en el servidor, una vez):**
+```bash
+bash certs/generar.sh                 # solo localhost y Docker
+bash certs/generar.sh <IP_SERVIDOR>   # laboratorio / AWS: la IP a la que se conectarán los Monitores
+```
+| Fichero | Qué es | Dónde va |
+| :--- | :--- | :--- |
+| `certs/wm-keystore.p12` | clave privada + certificado | **solo en el servidor** (Registry) |
+| `certs/wm-truststore.p12` | solo el certificado | se **copia** a `certs/` en los PCs de las estaciones |
+| `certs/wm-cert.pem` | el certificado en texto | para `curl --cacert` |
+
+El Monitor **verifica** el certificado: si no es el nuestro, o no incluye la IP/nombre al que se conecta, rechaza la conexión. Por eso, si cambia la IP del servidor (AWS la cambia al reiniciar la instancia), hay que volver a generar y a copiar el truststore. Contraseñas: variables `KEYSTORE_PASS` / `TRUSTSTORE_PASS` (por defecto, una de desarrollo).
+
+**2. Menú del Monitor:**
+| Opción | Qué hace |
+| :--- | :--- |
+| `1` Alta | `POST` por HTTPS al Registry. Guarda el token en `cred_<ID>.txt` (carpeta actual, o `DIR_CRED`). |
+| `2` Baja | `DELETE` por HTTPS. Borra `cred_<ID>.txt` y corta la conexión con Central. |
+| `3` Autenticar / Re-autenticar | Conecta con Central usando la credencial. Sin alta previa, no conecta. |
+
+Si al arrancar ya existe `cred_<ID>.txt`, el Monitor se autentica solo (así sobrevive a reinicios). Con la variable `AUTO_ALTA=1` hace además el alta sin usar el menú.
 
 Batería automática (sistema levantado con `registry`): `bash pruebas/smoke.sh`.
 
@@ -211,8 +242,10 @@ Batería automática (sistema levantado con `registry`): `bash pruebas/smoke.sh`
 Una vez tengas el Dashboard abierto (`http://<IP_CENTRAL>:8081`), las estaciones en el Ordenador 2 y el operario `FO_01` en el Ordenador 3:
 
 ### Prueba 1: Registro y Colores de Estado Iniciales
-* Antes de encender el Ordenador 2, todas las estaciones aparecen en **GRIS (`DESCONECTADA`)** en el Dashboard Web.
-* Al lanzar las estaciones en el Ordenador 2 (`WS_01` y `WS_02`), se registran por Sockets TCP (`REGISTRO#WS_01#...`) y pasan inmediatamente a **VERDE (`DISPONIBLE`)**.
+* Con la BD vacía, el Dashboard Web no muestra ninguna estación: una WS no existe hasta que se da de alta.
+* En el Monitor de `WS_01` pulsa **`1`** (Alta en Registry por HTTPS): la estación aparece en **GRIS (`DESCONECTADA`)** y se crea `cred_WS_01.txt`.
+* Pulsa **`3`** (Autenticar): conecta con Central y pasa a **VERDE (`DISPONIBLE`)**.
+* Pulsa **`2`** (Baja): desaparece del Dashboard y se borra su credencial.
 
 ### Prueba 2: Riego con Duración y Telemetría en Tiempo Real
 * En la consola de `FO_01` (Ordenador 3), escribe:

@@ -5,7 +5,7 @@ $host.UI.RawUI.WindowTitle = "PANEL CONTROL ESTACIONES (PC LAB)"
 $projectDir = $PSScriptRoot
 if (-not $projectDir) { $projectDir = (Get-Location).Path }
 # Clases compiladas por build.ps1 (out\<modulo>) + librerias de lib\. Requiere JDK 17.
-$cp = "out/central;out/ws;out/fo;lib/*"
+$cp = "out/central;out/ws;out/fo;out/registry;lib/*"
 if (-not (Test-Path (Join-Path $projectDir "out"))) {
     Write-Host "No existe out\: compilando con build.ps1..." -ForegroundColor Yellow
     & (Join-Path $projectDir "build.ps1")
@@ -26,6 +26,16 @@ if ([string]::IsNullOrWhiteSpace($IpAws)) {
 function Lanzar-CentralLocal() {
     $titulo = "[CENTRAL WM_CENTRAL] - SERVIDOR CENTRAL Y WEB (8080/8081)"
     $cmd = "`$host.UI.RawUI.WindowTitle = '$titulo'; Write-Host '================================================' -ForegroundColor Cyan; Write-Host '   $titulo' -ForegroundColor Cyan; Write-Host '   Web Dashboard: http://localhost:8081' -ForegroundColor Yellow; Write-Host '================================================' -ForegroundColor Cyan; java -cp '$cp' WM_Central 8080 localhost 9092"
+    Start-Process powershell -WorkingDirectory $projectDir -ArgumentList "-NoExit", "-Command", $cmd
+}
+
+function Lanzar-RegistryLocal() {
+    $titulo = "[REGISTRY WM_REGISTRY] - API REST HTTPS (8090)"
+    if (-not (Test-Path (Join-Path $projectDir "certs\wm-keystore.p12"))) {
+        Write-Host "-> No hay certificados: generando con certs\generar.ps1..." -ForegroundColor Yellow
+        & (Join-Path $projectDir "certs\generar.ps1")
+    }
+    $cmd = "`$host.UI.RawUI.WindowTitle = '$titulo'; java -cp '$cp' WM_Registry 8090 watermanagement.db"
     Start-Process powershell -WorkingDirectory $projectDir -ArgumentList "-NoExit", "-Command", $cmd
 }
 
@@ -76,7 +86,25 @@ if ($IpAws -eq "localhost" -or $IpAws -eq "127.0.0.1") {
     } else {
         Write-Host "-> WM_Central ya esta escuchando en localhost:8080." -ForegroundColor Green
     }
+
+    $registryOk = $false
+    try {
+        $tcp3 = New-Object System.Net.Sockets.TcpClient
+        $ar3 = $tcp3.BeginConnect("127.0.0.1", 8090, $null, $null)
+        if ($ar3.AsyncWaitHandle.WaitOne(800, $false) -and $tcp3.Connected) { $registryOk = $true }
+        $tcp3.Close()
+    } catch {}
+    if (-not $registryOk) {
+        Write-Host "-> Lanzando ventana de WM_Registry en localhost (HTTPS 8090)..." -ForegroundColor Cyan
+        Lanzar-RegistryLocal
+        Start-Sleep -Seconds 2
+    }
+} elseif (-not (Test-Path (Join-Path $projectDir "certs\wm-truststore.p12"))) {
+    Write-Host "`n[AVISO] Falta certs\wm-truststore.p12: copialo desde el servidor (lo crea certs/generar.sh <IP>)." -ForegroundColor Red
+    Write-Host "        Sin el, los Monitores no pueden hablar por HTTPS con el Registry." -ForegroundColor Red
 }
+
+Write-Host "`n[R2] En la ventana de cada MONITOR: 1 = Alta en Registry, 3 = Autenticar en Central, 2 = Baja." -ForegroundColor Yellow
 
 Write-Host "`n-> Abriendo Panel Web de Central en http://${IpAws}:8081 ..." -ForegroundColor Cyan
 Start-Process "http://${IpAws}:8081"
@@ -97,7 +125,7 @@ while ($true) {
     Write-Host "   ACCIONES RAPIDAS PARA LA CORRECCION (Conectado a $IpAws)" -ForegroundColor Cyan
     Write-Host "=================================================================" -ForegroundColor Cyan
     Write-Host "  1 : Desplegar nueva estacion WS_03 (Puerto 5003)" -ForegroundColor White
-    Write-Host "  2 : Probar estacion NO registrada WS_99 (Muestra rechazo <NACK>)" -ForegroundColor Yellow
+    Write-Host "  2 : Lanzar estacion nueva WS_99 sin dar de alta (no conecta hasta la opcion 1 de su menu)" -ForegroundColor Yellow
     Write-Host "  3 : Reabrir SOLO un Monitor caido (ej. tras cerrarlo con Ctrl+C)" -ForegroundColor White
     Write-Host "  4 : Reabrir SOLO un Engine caido  (ej. tras cerrarlo con Ctrl+C)" -ForegroundColor White
     Write-Host "  5 : Desplegar otra estacion personalizada (WS_04, WS_05...)" -ForegroundColor White

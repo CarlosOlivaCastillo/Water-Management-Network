@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
 
   # ==========================================
-  # REGISTRY (API REST alta/baja de estaciones, #12)
+  # REGISTRY (API REST por HTTPS de alta/baja de estaciones, #12 y #15)
   # Comparte el fichero SQLite con central por el volumen bd_central
   # ==========================================
   registry:
@@ -59,12 +59,13 @@ services:
       dockerfile: WM_Registry/Dockerfile
     container_name: wm_registry
     ports:
-      - "8090:8090"
+      - "8090:8090" # HTTPS
     environment:
       PUERTO_REGISTRY: 8090
       RUTA_BD: /datos/watermanagement.db
     volumes:
       - bd_central:/datos
+      - ./certs:/certs:ro   # keystore: antes de levantar, bash certs/generar.sh
     restart: unless-stopped
 
   # ==========================================
@@ -76,12 +77,18 @@ services:
       context: .
       dockerfile: WM_WS/Dockerfile.monitor
     container_name: ws01_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5001
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_01
       UBICACION: "Parque Central - Norte"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -110,12 +117,18 @@ services:
   ws02_monitor:
     image: wm-monitor:latest
     container_name: ws02_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5002
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_02
       UBICACION: "Parque Central - Sur"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -141,12 +154,18 @@ services:
   ws03_monitor:
     image: wm-monitor:latest
     container_name: ws03_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5003
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_03
       UBICACION: "Jardines del Prado"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -172,12 +191,18 @@ services:
   ws04_monitor:
     image: wm-monitor:latest
     container_name: ws04_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5004
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_04
       UBICACION: "Av. de las Palmeras"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -203,12 +228,18 @@ services:
   ws05_monitor:
     image: wm-monitor:latest
     container_name: ws05_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5005
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_05
       UBICACION: "Plaza Mayor"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -234,12 +265,18 @@ services:
   ws06_monitor:
     image: wm-monitor:latest
     container_name: ws06_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5006
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_06
       UBICACION: "Parque Fluvial Este"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -265,12 +302,18 @@ services:
   ws07_monitor:
     image: wm-monitor:latest
     container_name: ws07_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5007
       IP_CENTRAL: central
       PUERTO_CENTRAL: 8080
       ID_WS: WS_07
       UBICACION: "Vivero Municipal"
+      AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     depends_on:
       - central
     restart: unless-stopped
@@ -316,3 +359,4 @@ services:
 
 volumes:
   bd_central:   # BD SQLite compartida por central y registry
+  cred_ws:      # credenciales (tokens) de los monitores

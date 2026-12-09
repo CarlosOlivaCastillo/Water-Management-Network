@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Batería de pruebas #12 (Registry), #4, #5, #6 y resiliencia R1.
+# Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #4, #5, #6 y resiliencia R1.
+# Necesita curl, python3 y los certificados (bash certs/generar.sh).
 # Uso (desde la raíz del repo, con el sistema levantado):
 #   docker compose up -d --build broker central registry ws01_monitor ws01_engine ws02_monitor ws02_engine && docker compose build fo
 #   bash pruebas/smoke.sh
@@ -9,16 +10,35 @@ cuenta() { docker compose logs --since "$1" central 2>/dev/null | grep -c -- "$2
 check() { if [ "$2" = "$3" ]; then echo "  ✅ $1 ($2)"; OK=$((OK+1)); else echo "  ❌ $1: esperado '$3', obtenido '$2'"; KO=$((KO+1)); fi; }
 web() { curl -s -X POST -d "$1" localhost:8081/api/$2; echo; }
 espera_estado() { for i in $(seq 1 $3); do [ "$(estado $1)" = "$2" ] && return; sleep 1; done; }
-REG=localhost:8090/registry/ws
-codigo() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+REG=https://localhost:8090/registry/ws
+codigo() { curl -s -m 5 --cacert certs/wm-cert.pem -o /dev/null -w '%{http_code}' "$@"; }   # 000 = no hubo conexión
+menu() { python3 "$(dirname "$0")/tecla.py" "$1" "$2"; }   # escribe una opción en el menú de un Monitor
+cred() { docker exec "$1" sh -c "test -s /cred/cred_$2.txt && echo si || echo no"; }
 
-echo "== #12 Registry: alta de WS_01 y WS_02 (201, o 409 si ya estaban de una ejecución anterior)"
-for ws in WS_01 WS_02; do
-  c=$(codigo -X POST $REG -d "{\"idWS\":\"$ws\",\"ubicacion\":\"Parque $ws\",\"ciudad\":\"Alicante\"}")
-  [ "$c" = 409 ] && c=201; check "alta $ws" "$c" 201
+echo "== #15 Los monitores (AUTO_ALTA) se dan de alta solos por HTTPS y guardan su credencial"
+espera_estado WS_01 DISPONIBLE 60; espera_estado WS_02 DISPONIBLE 60
+for n in 1 2; do
+  check "WS_0$n registrada" "$(codigo $REG/WS_0$n)" 200
+  check "WS_0$n tiene cred_WS_0$n.txt" "$(cred ws0${n}_monitor WS_0$n)" si
 done
-# Los monitores rechazados (NACK) se reinician solos y entran en cuanto la WS existe
-espera_estado WS_01 DISPONIBLE 40; espera_estado WS_02 DISPONIBLE 40
+
+echo "== #15 Solo HTTPS y solo con nuestro certificado"
+check "HTTP plano rechazado" "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://localhost:8090/registry/ws/WS_01)" 000
+check "HTTPS sin fiarse del certificado" "$(curl -s -m 5 -o /dev/null -w '%{http_code}' $REG/WS_01)" 000
+
+echo "== #15 Menú del Monitor WS_02: baja, alta y autenticar"
+menu ws02_monitor 2; sleep 2
+check "baja: ya no está en Registry" "$(codigo $REG/WS_02)" 404
+check "baja: credencial borrada" "$(cred ws02_monitor WS_02)" no
+check "baja: Central ya no la tiene" "$(estado WS_02)" ""
+menu ws02_monitor 3; sleep 4
+check "autenticar sin alta no conecta" "$(estado WS_02)" ""
+menu ws02_monitor 1; sleep 4
+check "alta: registrada" "$(codigo $REG/WS_02)" 200
+check "alta: credencial guardada" "$(cred ws02_monitor WS_02)" si
+check "alta sin autenticar: no conectada" "$(estado WS_02)" DESCONECTADA
+menu ws02_monitor 3; espera_estado WS_02 DISPONIBLE 10
+check "autenticar: conectada" "$(estado WS_02)" DISPONIBLE
 
 echo "== #12 Registry: API REST"
 check "alta duplicada" "$(codigo -X POST $REG -d '{"idWS":"WS_01","ciudad":"Alicante"}')" 409

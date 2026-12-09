@@ -1,5 +1,6 @@
 import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * WM_Registry (#12): API REST para dar de alta, consultar, modificar y dar de baja estaciones (WS).
+ * WM_Registry (#12, #15): API REST por HTTPS para dar de alta, consultar, modificar y dar de baja estaciones (WS).
  *
  * Una WS solo existe en el sistema si se registra aquí. Registry y Central comparten el mismo
  * fichero SQLite (decisión D2): Registry escribe las estaciones y Central las lee.
@@ -28,24 +29,35 @@ import java.util.regex.Pattern;
  *   DELETE /registry/ws/{id}     baja
  *
  * Uso: java WM_Registry [puerto] [ruta_bd]     (por defecto 8090 y watermanagement.db)
- * En la #15 pasa a HTTPS.
+ * Solo HTTPS (D4): necesita certs/wm-keystore.p12 (se genera con certs/generar.sh). No hay modo HTTP.
  */
 public class WM_Registry {
 
     private static final String RUTA = "/registry/ws";
     private static Connection bd;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        try {
+            arrancar(args);
+        } catch (Exception e) {
+            System.err.println("[REGISTRY] No puedo arrancar: " + e.getMessage());
+            System.exit(1);
+        }
+    }
+
+    private static void arrancar(String[] args) throws Exception {
         int puerto = (args.length >= 1) ? Integer.parseInt(args[0]) : 8090;
         String rutaBD = (args.length >= 2) ? args[1] : System.getenv().getOrDefault("RUTA_BD", "watermanagement.db");
 
         conectarBD(rutaBD);
 
-        HttpServer servidor = HttpServer.create(new InetSocketAddress(puerto), 0);
+        // HTTPS (#15): el servidor presenta el certificado del keystore; el tráfico (y el token) va cifrado
+        HttpsServer servidor = HttpsServer.create(new InetSocketAddress(puerto), 0);
+        servidor.setHttpsConfigurator(new HttpsConfigurator(TlsUtil.contextoServidor()));
         servidor.createContext(RUTA, WM_Registry::atender);
         servidor.setExecutor(Executors.newFixedThreadPool(4));
         servidor.start();
-        System.out.println("[REGISTRY] API REST escuchando en http://0.0.0.0:" + puerto + RUTA + "  (BD: " + rutaBD + ")");
+        System.out.println("[REGISTRY] API REST escuchando en https://0.0.0.0:" + puerto + RUTA + "  (BD: " + rutaBD + ")");
     }
 
     // ---------------------------------------------------------------- BD compartida

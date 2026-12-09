@@ -8,6 +8,10 @@
 #   $env:IP_LOCAL="IP_DE_ESTE_PC"   # (#5) para que la auditoría vea la IP real y no la del contenedor
 #   docker compose -f docker-compose.lab-ws.yml up -d --build
 #
+# R2: antes de levantar, copia a certs/ el wm-truststore.p12 generado en el servidor (certs/generar.sh <IP>).
+# Cada estación se da de alta y se autentica desde el menú de su Monitor:
+#   docker attach ws01_monitor      (1 = Alta, 3 = Autenticar; salir sin pararlo: Ctrl+P, Ctrl+Q)
+#
 # Para simular/resolver avería (KO/OK) o activar riego manual en WS_01:
 #   docker attach ws01_engine
 # ==============================================================================
@@ -19,12 +23,19 @@ services:
       context: .
       dockerfile: WM_WS/Dockerfile.monitor
     container_name: ws01_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5001
       IP_CENTRAL: ${IP_CENTRAL:-host.docker.internal}
       PUERTO_CENTRAL: ${PUERTO_CENTRAL:-8080}
       ID_WS: WS_01
       UBICACION: "Parque Central - Norte"
+      CIUDAD: ${CIUDAD:-Alicante}
+      IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     restart: unless-stopped
 
   ws01_engine:
@@ -49,12 +60,19 @@ services:
   ws02_monitor:
     image: wm-monitor:latest
     container_name: ws02_monitor
+    stdin_open: true   # menú del Monitor: docker attach <contenedor> (salir sin pararlo: Ctrl+P, Ctrl+Q)
+    tty: true
     environment:
       PUERTO_ENGINE: 5002
       IP_CENTRAL: ${IP_CENTRAL:-host.docker.internal}
       PUERTO_CENTRAL: ${PUERTO_CENTRAL:-8080}
       ID_WS: WS_02
       UBICACION: "Parque Central - Sur"
+      CIUDAD: ${CIUDAD:-Alicante}
+      IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
+    volumes:
+      - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
+      - cred_ws:/cred       # cred_<ID>.txt
     restart: unless-stopped
 
   ws02_engine:
@@ -71,3 +89,6 @@ services:
     depends_on:
       - ws02_monitor
     restart: unless-stopped
+
+volumes:
+  cred_ws:   # credenciales (tokens) de los monitores

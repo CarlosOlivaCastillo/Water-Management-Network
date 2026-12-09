@@ -14,9 +14,17 @@ ENV PUERTO_ENGINE=5000 \
     IP_CENTRAL=central \
     PUERTO_CENTRAL=8080 \
     ID_WS=WS_01 \
-    UBICACION="Sector Municipal"
+    UBICACION="Sector Municipal" \
+    CIUDAD=Alicante \
+    IP_REGISTRY=registry \
+    PUERTO_REGISTRY=8090 \
+    TRUSTSTORE=/certs/wm-truststore.p12 \
+    DIR_CRED=/cred
+
+# /cred guarda cred_<ID>.txt (el token). /certs se monta desde la carpeta certs/ del repo.
+RUN mkdir -p /cred
 
 # Puerto en el que el Monitor escucha al Engine
 EXPOSE 5000
 
-ENTRYPOINT ["sh", "-c", "java -cp . WM_WS_M ${PUERTO_ENGINE} ${IP_CENTRAL} ${PUERTO_CENTRAL} ${ID_WS} \"${UBICACION}\""]
+ENTRYPOINT ["sh", "-c", "java -cp . WM_WS_M ${PUERTO_ENGINE} ${IP_CENTRAL} ${PUERTO_CENTRAL} ${ID_WS} \"${UBICACION}\" \"${CIUDAD}\" ${IP_REGISTRY} ${PUERTO_REGISTRY}"]

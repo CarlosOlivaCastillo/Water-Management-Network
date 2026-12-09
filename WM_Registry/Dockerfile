@@ -12,9 +12,11 @@ WORKDIR /app
 COPY lib/ ./lib/
 COPY --from=builder /app/out/ ./
 
+# /certs se monta desde la carpeta certs/ del repo (bash certs/generar.sh).
 # RUTA_BD debe apuntar al MISMO fichero que usa WM_Central (volumen compartido, decisión D2)
 ENV PUERTO_REGISTRY=8090 \
-    RUTA_BD=/datos/watermanagement.db
+    RUTA_BD=/datos/watermanagement.db \
+    KEYSTORE=/certs/wm-keystore.p12
 
 EXPOSE 8090
 

@@ -52,10 +52,11 @@ services:
       dockerfile: WM_Registry/Dockerfile
     container_name: wm_registry
     ports:
-      - "8090:8090" # API REST del Registry (HTTPS a partir de la #15)
+      - "8090:8090" # API REST del Registry (HTTPS)
     environment:
       PUERTO_REGISTRY: 8090
       RUTA_BD: /datos/watermanagement.db
     volumes:
       - ./datos:/datos   # misma carpeta que central (D2)
+      - ./certs:/certs:ro   # keystore: bash certs/generar.sh <IP_PUBLICA>
     restart: unless-stopped
