@@ -79,7 +79,7 @@ public class WM_Central {
 
         // 5. Iniciar Servidor Web Dashboard (HTTP)
         int puertoWeb = (args.length >= 4) ? Integer.parseInt(args[3]) : 8081;
-        ServidorWebCentral.iniciar(puertoWeb);
+        ApiCentral.iniciar(puertoWeb);
 
         // 6. Menú interactivo por consola en hilo principal
         Scanner scanner = new Scanner(System.in);
@@ -321,7 +321,7 @@ public class WM_Central {
                 caudalActual.put(idWS, caudal);
                 volumenActual.put(idWS, volAcumulado);
 
-                ServidorWebCentral.actualizarTelemetria(idWS, caudal, volAcumulado, timestamp);
+                ApiCentral.actualizarTelemetria(idWS, caudal, volAcumulado, timestamp);
 
                 System.out.printf("\n[TELEMETRÍA KAFKA] Estación: %-7s | Caudal: %6.2f L/s | Consumo Total: %8.2f L\n[CENTRAL] Comandante > ",
                         idWS, caudal, volAcumulado);
@@ -356,7 +356,7 @@ public class WM_Central {
                     volumenActual.put(idWS, 0.0);
                     enviarEngine("INICIAR_RIEGO#" + idWS + "#" + duracion, idWS);
                     enviarFO(idWS, idFO, "ACK#" + idWS);
-                    ServidorWebCentral.registrarEvento("Riego autorizado en " + idWS + " para operario " + idFO + " (" + duracion + "s)");
+                    ApiCentral.registrarEvento("Riego autorizado en " + idWS + " para operario " + idFO + " (" + duracion + "s)");
 
                     if (duracion > 0) {
                         tiempoRiego(idWS, idFO, duracion);
@@ -365,7 +365,7 @@ public class WM_Central {
                     }
                 } else {
                     System.out.println("\n[CENTRAL] Riego rechazado para " + idWS + " (solicitado por " + idFO + ")");
-                    ServidorWebCentral.registrarEvento("Riego denegado en " + idWS + " para operario " + idFO);
+                    ApiCentral.registrarEvento("Riego denegado en " + idWS + " para operario " + idFO);
                     enviarFO(idWS, idFO, "NACK#" + idWS);
                     espera(idFO);
                 }
@@ -391,8 +391,8 @@ public class WM_Central {
             enviarEngine("PARAR_RIEGO#" + idWS, idWS);
             double litrosTotales = volumenActual.getOrDefault(idWS, 0.0);
             caudalActual.put(idWS, 0.0);
-            ServidorWebCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
-            ServidorWebCentral.registrarEvento("Riego finalizado en " + idWS + " (Total: " + litrosTotales + " L)");
+            ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
+            ApiCentral.registrarEvento("Riego finalizado en " + idWS + " (Total: " + litrosTotales + " L)");
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
             enviarFO(idWS, idFO, msgFin);
@@ -417,8 +417,8 @@ public class WM_Central {
             enviarEngine("PARAR_RIEGO#" + idWS, idWS);
             double litrosTotales = volumenActual.getOrDefault(idWS, 0.0);
             caudalActual.put(idWS, 0.0);
-            ServidorWebCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
-            ServidorWebCentral.registrarEvento("Fin temporizado de riego en " + idWS + " (Total: " + litrosTotales + " L)");
+            ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
+            ApiCentral.registrarEvento("Fin temporizado de riego en " + idWS + " (Total: " + litrosTotales + " L)");
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
             enviarFO(idWS, idFO, msgFin);
@@ -471,7 +471,7 @@ public class WM_Central {
                 ultimoResultadoFO.put(operarioActivo, msgFin);
                 enviarFO(idWS, operarioActivo, msgFin);
             }
-            ServidorWebCentral.registrarEvento("Central: Estación " + idWS + " BLOQUEADA (Out of Service)");
+            ApiCentral.registrarEvento("Central: Estación " + idWS + " BLOQUEADA (Out of Service)");
             System.out.println("[CENTRAL] Estación " + idWS + " puesta en Out of Service (FUERA DE SERVICIO).");
         } else {
             System.out.println("[CENTRAL] No se pudo bloquear la estación " + idWS + ".");
@@ -490,7 +490,7 @@ public class WM_Central {
         }
         String res = GestorCentral.getInstance().procesarPeticion("ACTIVAR#" + idWS);
         if (res.startsWith("<ACK>")) {
-            ServidorWebCentral.registrarEvento("Central: Estación " + idWS + " ACTIVADA (Available / Disponible)");
+            ApiCentral.registrarEvento("Central: Estación " + idWS + " ACTIVADA (Available / Disponible)");
             System.out.println("[CENTRAL] Estación " + idWS + " activada (DISPONIBLE).");
         } else {
             System.out.println("[CENTRAL] No se pudo activar la estación " + idWS + ".");
@@ -530,7 +530,7 @@ public class WM_Central {
         enviarEngine("PARAR_RIEGO#" + idWS, idWS);
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
-        ServidorWebCentral.registrarEvento("🚨 ¡ALERTA! Fuga en " + idWS + ". Riego cortado (Volumen previo: " + litrosRegados + " L).");
+        ApiCentral.registrarEvento("🚨 ¡ALERTA! Fuga en " + idWS + ". Riego cortado (Volumen previo: " + litrosRegados + " L).");
         if (idFO != null) {
             ultimoOperarioFuga.put(idWS, idFO);
             String msgFuga = "FUGA#" + idWS + "#" + litrosRegados;
@@ -547,7 +547,7 @@ public class WM_Central {
         enviarEngine("PARAR_RIEGO#" + idWS, idWS);
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
-        ServidorWebCentral.registrarEvento("⚠️ Monitor de " + idWS + " caído durante riego. Suministro detenido (" + litrosRegados + " L).");
+        ApiCentral.registrarEvento("⚠️ Monitor de " + idWS + " caído durante riego. Suministro detenido (" + litrosRegados + " L).");
         String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosRegados;
         ultimoResultadoFO.put(idFO, msgFin);
         enviarFO(idWS, idFO, msgFin);
@@ -607,7 +607,7 @@ public class WM_Central {
     public static void detener() {
         ejecutando = false;
         temporizadorRiego.shutdownNow();
-        ServidorWebCentral.detener();
+        ApiCentral.detener();
         if (productorKafka != null) {
             try {
                 productorKafka.flush();

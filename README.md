@@ -16,7 +16,7 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 
 | Carpeta | Contenido |
 | :--- | :--- |
-| `WM_Central/` | `WM_Central`, `GestorCentral`, `HiloServidor`, `ServidorWebCentral` + `Dockerfile` |
+| `WM_Central/` | `WM_Central`, `GestorCentral`, `HiloServidor`, `ApiCentral` (API JSON, sin HTML) + `Dockerfile` |
 | `WM_WS/` | `WM_WS_M` (Monitor), `WM_WS_E` (Engine) + `Dockerfile.monitor` y `Dockerfile.engine` |
 | `WM_FO/` | `WM_FO` + `Dockerfile` |
 | `WM_Registry/` | `WM_Registry` (API REST por HTTPS de alta/baja de estaciones) + `Dockerfile` |

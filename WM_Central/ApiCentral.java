@@ -10,7 +10,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 
-public class ServidorWebCentral {
+public class ApiCentral {
 
     private static HttpServer servidorHttp;
     private static final Map<String, DatosTelemetria> mapaTelemetria = new ConcurrentHashMap<>();
@@ -51,7 +51,7 @@ public class ServidorWebCentral {
             servidorHttp.setExecutor(Executors.newCachedThreadPool());
 
             // Rutas de la API y Dashboard
-            servidorHttp.createContext("/", new DashboardHandler());
+            // servidorHttp.createContext("/", new DashboardHandler());
             servidorHttp.createContext("/api/estaciones", new EstacionesApiHandler());
             servidorHttp.createContext("/api/telemetria", new TelemetriaApiHandler());
             servidorHttp.createContext("/api/logs", new LogsApiHandler());
@@ -74,10 +74,17 @@ public class ServidorWebCentral {
     }
 
     // --- HANDLERS HTTP ---
-
+    /*
     private static class DashboardHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
             byte[] contenidoHtml = HTML_DASHBOARD.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "text/html; charset=UTF-8");
             exchange.sendResponseHeaders(200, contenidoHtml.length);
@@ -86,10 +93,18 @@ public class ServidorWebCentral {
             }
         }
     }
+    */
 
     private static class EstacionesApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
             configurarCORS(exchange);
             if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
                 exchange.sendResponseHeaders(204, -1);
@@ -138,6 +153,13 @@ public class ServidorWebCentral {
     private static class TelemetriaApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
             configurarCORS(exchange);
             StringBuilder json = new StringBuilder("{");
             int count = 0;
@@ -165,6 +187,13 @@ public class ServidorWebCentral {
     private static class LogsApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }            
             configurarCORS(exchange);
             StringBuilder json = new StringBuilder("[");
             synchronized (logsEventos) {
@@ -187,6 +216,13 @@ public class ServidorWebCentral {
     private static class ControlRiegoApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }            
             configurarCORS(exchange);
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 exchange.sendResponseHeaders(405, -1);
@@ -252,6 +288,13 @@ public class ServidorWebCentral {
     private static class CambiarEstadoApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }            
             configurarCORS(exchange);
             if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
                 exchange.sendResponseHeaders(405, -1);
@@ -294,6 +337,13 @@ public class ServidorWebCentral {
     private static class ParadaEmergenciaApiHandler implements HttpHandler {
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            exchange.getResponseHeaders().set("Access-Control-Allow-Headers", "Content-Type");
+            if ("OPTIONS".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }            
             configurarCORS(exchange);
             // Una orden por estación (no PARAR_RIEGO#ALL): en la R2 cada WS tendrá su propia clave AES
             int paradas = 0;
@@ -335,6 +385,7 @@ public class ServidorWebCentral {
     }
 
     // --- PLANTILLA HTML/CSS/JS DEL DASHBOARD WEB ---
+    /*
     private static final String HTML_DASHBOARD = 
         "\n" +
         "<!DOCTYPE html>\n" +
@@ -875,4 +926,5 @@ public class ServidorWebCentral {
         "</body>\n" +
         "</html>\n" +
         "    \n";
+    */
 }

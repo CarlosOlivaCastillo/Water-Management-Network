@@ -7,3 +7,5 @@ datos/
 certs/*.p12
 certs/*.pem
 cred_*.txt
+*.db-shm
+*.db-wal
