@@ -19,6 +19,7 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 | `WM_Central/` | `WM_Central`, `GestorCentral`, `HiloServidor`, `ApiCentral` (API JSON, sin HTML) + `Dockerfile` |
 | `WM_WS/` | `WM_WS_M` (Monitor), `WM_WS_E` (Engine) + `Dockerfile.monitor` y `Dockerfile.engine` |
 | `WM_FO/` | `WM_FO` + `Dockerfile` |
+| `Front/` | Panel web en Node.js + Express (`server.js`, `public/index.html`) + `Dockerfile` |
 | `WM_Registry/` | `WM_Registry` (API REST por HTTPS de alta/baja de estaciones) + `Dockerfile` |
 | `common/` | Clases compartidas por varios módulos (`ProtocoloUtil`, `RedUtil`, `CredencialUtil`, `TlsUtil`) |
 | `certs/` | `generar.sh` / `generar.ps1`: crean el certificado autofirmado (los `.p12` y `.pem` no se suben a GitHub) |
@@ -36,7 +37,7 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 
 | Componente | Dónde se ejecuta | Puertos que escucha | A qué IP se conecta |
 | :--- | :--- | :--- | :--- |
-| **`WM_Central` + `SQLite` + `Kafka`** | **Ordenador 1** *(o instancia AWS EC2)* | **`8080`** (Sockets TCP)<br>**`8081`** (Dashboard Web HTTP)<br>**`9092`** (Broker Kafka) | Escucha conexiones entrantes (`0.0.0.0`). Anuncia su propia IP (`<IP_CENTRAL>`) en Kafka. |
+| **`WM_Central` + `SQLite` + `Kafka`** | **Ordenador 1** *(o instancia AWS EC2)* | **`8080`** (Sockets TCP)<br>**`8081`** (API_Central, JSON)<br>**`3000`** (Panel web: Front en Node)<br>**`9092`** (Broker Kafka) | Escucha conexiones entrantes (`0.0.0.0`). Anuncia su propia IP (`<IP_CENTRAL>`) en Kafka. |
 | **`WM_Registry`** *(API REST de estaciones)* | **Ordenador 1** *(junto a Central: comparten la BD)* | **`8090`** (HTTPS REST) | Solo recibe peticiones. Usa el mismo fichero SQLite que Central (volumen `/datos`). |
 | **Estaciones (`WM_WS_M` + `WM_WS_E`)** | **Ordenador 2** *(PC Lab Estaciones)* | `5001` (`WS_01`), `5002` (`WS_02`)... *(comunicación interna M <-> E)* | Se conecta a **`<IP_CENTRAL>:8080`** (Sockets) y **`<IP_CENTRAL>:9092`** (Kafka). |
 | **Operarios (`WM_FO 1` y `WM_FO 2`)** | **Ordenador 3** *(PC Lab Operarios)* | Ninguno *(cliente Kafka)* | Se conecta a **`<IP_CENTRAL>:9092`** (Kafka). |
@@ -49,7 +50,7 @@ Si estás en el laboratorio con **3 ordenadores en la misma red** (o en 2 ordena
 
 ---
 
-### 🖥️ ORDENADOR 1: Servidor Central + Kafka + Base de Datos + Web (`:8081`)
+### 🖥️ ORDENADOR 1: Servidor Central + Kafka + Base de Datos + Registry + Panel web (`:3000`)
 
 #### Opción 1A — Con Script Automático (Recomendado):
 Abre PowerShell en la carpeta del proyecto y ejecuta:
@@ -67,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File .\lab_pc1_central.ps1
    docker compose -f docker-compose.cloud.yml up -d --build
    ```
    Copia **`certs/wm-truststore.p12`** a la carpeta `certs/` del Ordenador de Estaciones (ver [Certificados](#-certificados-https-y-menú-del-monitor-r2)).
-3. Abre el **Dashboard Web** en cualquier navegador: **`http://172.20.43.100:8081`**
+3. Abre el **Panel Web** en cualquier navegador: **`http://172.20.43.100:3000`**
 
 #### Opción 1C — Si el Ordenador 1 es tu Instancia Cloud en AWS EC2 (`Cloud-WM`):
 1. Enciende la instancia **`Cloud-WM`** en AWS Academy (`us-east-1`) y entra por SSH desde PowerShell:
@@ -113,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File .\1_LAB_ESTACIONES.ps1
 ```
 * **¿Qué hace este script?**
   1. Te pide por pantalla la **IP de Amazon AWS** (o `ENTER` si pruebas en `localhost`).
-  2. Abre el navegador en `http://<IP_AWS>:8081` y lanza 4 terminales independientes con **nombre propio en la barra de título de Windows**:
+  2. Abre el navegador en `http://<IP_AWS>:3000` y lanza 4 terminales independientes con **nombre propio en la barra de título de Windows**:
      * `[MONITOR WS_01] - Puerto 5001`
      * `[ENGINE WS_01] - PULSA ENTER PARA FUGA`
      * `[MONITOR WS_02] - Puerto 5002`
@@ -173,7 +174,7 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
    docker compose up -d --build
    ```
    Antes, **una sola vez**, genera los certificados: `bash certs/generar.sh` (o `.\certs\generar.ps1`).
-   La BD empieza **vacía**. En este compose los monitores llevan `AUTO_ALTA: 1`: se dan de alta solos en el Registry (HTTPS), guardan su token y se autentican. En unos segundos `http://localhost:8081` muestra las 7 estaciones en verde `DISPONIBLE`.
+   La BD empieza **vacía**. En este compose los monitores llevan `AUTO_ALTA: 1`: se dan de alta solos en el Registry (HTTPS), guardan su token y se autentican. En unos segundos el panel, **`http://localhost:3000`**, muestra las 7 estaciones en verde `DISPONIBLE`.
    Para hacerlo a mano (como en la defensa), quita `AUTO_ALTA` de una estación y usa su menú: `docker attach ws01_monitor` → `1` Alta, `3` Autenticar *(salir sin pararlo: `Ctrl+P`, `Ctrl+Q`)*.
 
 2. **O en 4 terminales Java locales con 1 clic (`arrancar_todo.ps1`)**:
@@ -237,9 +238,27 @@ Batería automática (sistema levantado con `registry`): `bash pruebas/smoke.sh`
 
 ---
 
+## 🖥️ Front web en Node.js (`:3000`)
+
+El panel ya no lo sirve Central: es un servidor **Node.js + Express** (`Front/`) que hace dos cosas.
+
+1. **Sirve el panel** (`Front/public/index.html`).
+2. **Consume API_Central**: lo que el navegador pide a `/api/...` lo pide el Front a API_Central (variable `API_CENTRAL_URL`) y devuelve la respuesta. El navegador solo habla con el Front.
+
+El panel se refresca cada 1,5 s y muestra las estaciones (registro, estado, clave), operarios, errores e incidencias, clima y alertas, auditoría y eventos, con los botones de regar, bloquear, activar y revocar. Si Central se cae, el Front sigue en pie, responde `502` y el panel lo avisa; al volver Central se recupera solo.
+
+Las partes que dependen de endpoints que API_Central aún no tiene (`/api/operarios`, `/api/clima`, `/api/auditoria`, acción `REVOCAR`) aparecen como pendientes y se activan solas cuando existan.
+
+```bash
+docker compose up -d --build front            # con Docker (recomendado)
+cd Front && npm install && npm start          # sin Docker: necesita Node 18+ y API_CENTRAL_URL si Central no está en localhost:8081
+```
+
+---
+
 ## 🧪 Guion de Pruebas Paso a Paso para la Defensa en Laboratorio
 
-Una vez tengas el Dashboard abierto (`http://<IP_CENTRAL>:8081`), las estaciones en el Ordenador 2 y el operario `FO_01` en el Ordenador 3:
+Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en el Ordenador 2 y el operario `FO_01` en el Ordenador 3:
 
 ### Prueba 1: Registro y Colores de Estado Iniciales
 * Con la BD vacía, el Dashboard Web no muestra ninguna estación: una WS no existe hasta que se da de alta.

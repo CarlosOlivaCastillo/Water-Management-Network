@@ -1,0 +1,16 @@
+{
+  "name": "wm-front",
+  "version": "2.0.0",
+  "description": "Front web de Water Management Network: sirve el panel y consume API_Central",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

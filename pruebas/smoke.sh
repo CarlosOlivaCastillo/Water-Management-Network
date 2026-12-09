@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #4, #5, #6 y resiliencia R1.
+# Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #22 (Front), #4, #5, #6 y resiliencia R1.
 # Necesita curl, python3 y los certificados (bash certs/generar.sh).
 # Uso (desde la raíz del repo, con el sistema levantado):
-#   docker compose up -d --build broker central registry ws01_monitor ws01_engine ws02_monitor ws02_engine && docker compose build fo
+#   docker compose up -d --build broker central registry front ws01_monitor ws01_engine ws02_monitor ws02_engine && docker compose build fo
 #   bash pruebas/smoke.sh
 OK=0; KO=0
 estado() { curl -s localhost:8081/api/estaciones | grep -o "\"idWS\":\"$1\",\"estado\":\"[A-Z_]*\"" | sed 's/.*estado":"//;s/"//'; }
 cuenta() { docker compose logs --since "$1" central 2>/dev/null | grep -c -- "$2"; }
 check() { if [ "$2" = "$3" ]; then echo "  ✅ $1 ($2)"; OK=$((OK+1)); else echo "  ❌ $1: esperado '$3', obtenido '$2'"; KO=$((KO+1)); fi; }
-web() { curl -s -X POST -d "$1" localhost:8081/api/$2; echo; }
+web() { curl -s -X POST -d "$1" localhost:3000/api/$2; echo; }   # las órdenes del panel pasan por el Front (#22)
 espera_estado() { for i in $(seq 1 $3); do [ "$(estado $1)" = "$2" ] && return; sleep 1; done; }
 REG=https://localhost:8090/registry/ws
 codigo() { curl -s -m 5 --cacert certs/wm-cert.pem -o /dev/null -w '%{http_code}' "$@"; }   # 000 = no hubo conexión
@@ -43,6 +43,7 @@ check "autenticar: conectada" "$(estado WS_02)" DISPONIBLE
 echo "== #12 Registry: API REST"
 check "alta duplicada" "$(codigo -X POST $REG -d '{"idWS":"WS_01","ciudad":"Alicante"}')" 409
 check "alta sin ciudad" "$(codigo -X POST $REG -d '{"idWS":"WS_X"}')" 400
+check "ubicación con '#' (separador del protocolo)" "$(codigo -X PUT $REG/WS_01 -d '{"ubicacion":"a#b"}')" 400
 check "alta id no válido" "$(codigo -X POST $REG -d '{"idWS":"WS 1","ciudad":"Alicante"}')" 400
 check "GET existente" "$(codigo $REG/WS_01)" 200
 check "GET no enseña el hash" "$(curl -s $REG/WS_01 | grep -c -e cred -e token)" 0
@@ -54,6 +55,11 @@ check "método no permitido" "$(codigo -X PATCH $REG/WS_01)" 405
 check "alta temporal" "$(codigo -X POST $REG -d '{"idWS":"WS_TMP","ciudad":"Alicante"}')" 201
 check "DELETE" "$(codigo -X DELETE $REG/WS_TMP)" 204
 check "DELETE repetido" "$(codigo -X DELETE $REG/WS_TMP)" 404
+
+echo "== #22 Front en Node: sirve el panel y consume API_Central"
+check "panel" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" 200
+check "el panel es el HTML" "$(curl -s localhost:3000/ | grep -c '<title>Water Management Network')" 1
+check "/api por el Front = API_Central" "$(curl -s localhost:3000/api/estaciones | grep -o '"idWS":"[A-Z_0-9]*"' | sort | tr -d '\n')" "$(curl -s localhost:8081/api/estaciones | grep -o '"idWS":"[A-Z_0-9]*"' | sort | tr -d '\n')"
 
 echo "== Estado inicial"; check "WS_01 disponible" "$(estado WS_01)" DISPONIBLE; check "WS_02 disponible" "$(estado WS_02)" DISPONIBLE
 
@@ -104,7 +110,11 @@ docker compose stop ws01_monitor >/dev/null 2>&1; sleep 6; E=$(estado WS_01); ec
 docker compose start ws01_monitor >/dev/null 2>&1; espera_estado WS_01 DISPONIBLE 20; check "WS_01 recuperada" "$(estado WS_01)" DISPONIBLE
 
 echo "== R1 Caída de Central"
-docker compose restart central >/dev/null 2>&1; sleep 15
+docker compose stop central >/dev/null 2>&1
+check "#22 el Front sigue en pie" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" 200
+check "#22 el Front avisa con 502" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/estaciones)" 502
+docker compose start central >/dev/null 2>&1; sleep 15
+check "#22 el Front se recupera solo" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/estaciones)" 200
 check "WS_01 reconectada" "$(estado WS_01)" DISPONIBLE; check "WS_02 reconectada" "$(estado WS_02)" DISPONIBLE
 
 echo; echo "RESULTADO: $OK OK, $KO fallos"

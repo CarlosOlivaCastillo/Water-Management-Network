@@ -9,3 +9,4 @@ certs/*.pem
 cred_*.txt
 *.db-shm
 *.db-wal
+node_modules/

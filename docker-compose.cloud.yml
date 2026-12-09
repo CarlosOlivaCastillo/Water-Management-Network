@@ -1,5 +1,5 @@
 # ==============================================================================
-# ESCENARIO CLOUD (Railway / AWS EC2): WM_Central + WM_Registry + BD SQLite + Kafka
+# ESCENARIO CLOUD (Railway / AWS EC2): WM_Central + WM_Registry + Front + BD SQLite + Kafka
 # Uso:
 #   export IP_PUBLICA_CLOUD=<TU_IP_PUBLICA_AWS_O_HOST>
 #   docker compose -f docker-compose.cloud.yml up -d --build
@@ -32,7 +32,7 @@ services:
     container_name: wm_central
     ports:
       - "8080:8080" # Sockets TCP para Monitores WM_WS_M
-      - "8081:8081" # Dashboard Web en tiempo real
+      - "8081:8081" # API_Central (JSON). El panel está en el Front, puerto 3000
     environment:
       PUERTO_CENTRAL: 8080
       IP_KAFKA: broker
@@ -59,4 +59,19 @@ services:
     volumes:
       - ./datos:/datos   # misma carpeta que central (D2)
       - ./certs:/certs:ro   # keystore: bash certs/generar.sh <IP_PUBLICA>
+    restart: unless-stopped
+
+  front:
+    image: wm-front:latest
+    build:
+      context: .
+      dockerfile: Front/Dockerfile
+    container_name: wm_front
+    ports:
+      - "3000:3000" # Panel web
+    environment:
+      PUERTO_FRONT: 3000
+      API_CENTRAL_URL: http://central:8081
+    depends_on:
+      - central
     restart: unless-stopped

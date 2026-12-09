@@ -136,6 +136,10 @@ public class WM_Registry {
             return;
         }
         if (ubicacion == null) ubicacion = "";
+        if (!textoValido(ubicacion) || !textoValido(ciudad)) {
+            responder(ex, 400, error(TEXTO_NO_VALIDO));
+            return;
+        }
 
         // 2. Credencial (D3): token aleatorio para la WS; en la BD solo su hash
         String token = CredencialUtil.generarToken();
@@ -200,6 +204,11 @@ public class WM_Registry {
         }
         if (ciudad != null && ciudad.isBlank()) {
             responder(ex, 400, error("'ciudad' no puede estar vacía"));
+            return;
+        }
+
+        if ((ubicacion != null && !textoValido(ubicacion)) || (ciudad != null && !textoValido(ciudad))) {
+            responder(ex, 400, error(TEXTO_NO_VALIDO));
             return;
         }
 
@@ -271,6 +280,21 @@ public class WM_Registry {
     }
 
     // ---------------------------------------------------------------- Utilidades HTTP / JSON
+
+    private static final String TEXTO_NO_VALIDO =
+            "'ubicacion' y 'ciudad': máximo 80 caracteres y sin '#', comillas dobles, barra invertida ni saltos de línea";
+
+    /**
+     * Ubicación y ciudad viajan luego por el protocolo de sockets, donde '#' separa los campos,
+     * y Central las mete en su JSON: no se admite nada que pueda romper ninguno de los dos.
+     */
+    static boolean textoValido(String s) {
+        if (s.length() > 80) return false;
+        for (char c : s.toCharArray()) {
+            if (c == '#' || c == '"' || c == '\\' || Character.isISOControl(c)) return false;
+        }
+        return true;
+    }
 
     static String leerCuerpo(HttpExchange ex) throws IOException {
         try (InputStream in = ex.getRequestBody()) {

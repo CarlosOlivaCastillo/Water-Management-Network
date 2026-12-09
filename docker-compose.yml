@@ -36,7 +36,7 @@ services:
     container_name: wm_central
     ports:
       - "8080:8080" # Sockets TCP para Monitores y Field Operator
-      - "8081:8081" # Dashboard Web interactivo y mapa
+      - "8081:8081" # API_Central (JSON). El panel está en el Front, puerto 3000
     environment:
       PUERTO_CENTRAL: 8080
       IP_KAFKA: broker
@@ -66,6 +66,25 @@ services:
     volumes:
       - bd_central:/datos
       - ./certs:/certs:ro   # keystore: antes de levantar, bash certs/generar.sh
+    restart: unless-stopped
+
+  # ==========================================
+  # FRONT WEB (Node.js): panel en http://localhost:3000
+  # Consume API_Central; el navegador solo habla con el Front
+  # ==========================================
+  front:
+    image: wm-front:latest
+    build:
+      context: .
+      dockerfile: Front/Dockerfile
+    container_name: wm_front
+    ports:
+      - "3000:3000"
+    environment:
+      PUERTO_FRONT: 3000
+      API_CENTRAL_URL: http://central:8081
+    depends_on:
+      - central
     restart: unless-stopped
 
   # ==========================================

@@ -24,8 +24,8 @@ if ([string]::IsNullOrWhiteSpace($IpAws)) {
 }
 
 function Lanzar-CentralLocal() {
-    $titulo = "[CENTRAL WM_CENTRAL] - SERVIDOR CENTRAL Y WEB (8080/8081)"
-    $cmd = "`$host.UI.RawUI.WindowTitle = '$titulo'; Write-Host '================================================' -ForegroundColor Cyan; Write-Host '   $titulo' -ForegroundColor Cyan; Write-Host '   Web Dashboard: http://localhost:8081' -ForegroundColor Yellow; Write-Host '================================================' -ForegroundColor Cyan; java -cp '$cp' WM_Central 8080 localhost 9092"
+    $titulo = "[CENTRAL WM_CENTRAL] - SERVIDOR CENTRAL (8080) Y API (8081)"
+    $cmd = "`$host.UI.RawUI.WindowTitle = '$titulo'; Write-Host '================================================' -ForegroundColor Cyan; Write-Host '   $titulo' -ForegroundColor Cyan; Write-Host '   Panel: http://localhost:3000' -ForegroundColor Yellow; Write-Host '================================================' -ForegroundColor Cyan; java -cp '$cp' WM_Central 8080 localhost 9092"
     Start-Process powershell -WorkingDirectory $projectDir -ArgumentList "-NoExit", "-Command", $cmd
 }
 
@@ -80,7 +80,7 @@ if ($IpAws -eq "localhost" -or $IpAws -eq "127.0.0.1") {
     } catch {}
 
     if (-not $centralOk) {
-        Write-Host "-> Lanzando ventana de WM_Central en localhost (Puerto TCP 8080 / Web 8081)..." -ForegroundColor Cyan
+        Write-Host "-> Lanzando ventana de WM_Central en localhost (Puerto TCP 8080 / API 8081)..." -ForegroundColor Cyan
         Lanzar-CentralLocal
         Start-Sleep -Seconds 2
     } else {
@@ -106,8 +106,15 @@ if ($IpAws -eq "localhost" -or $IpAws -eq "127.0.0.1") {
 
 Write-Host "`n[R2] En la ventana de cada MONITOR: 1 = Alta en Registry, 3 = Autenticar en Central, 2 = Baja." -ForegroundColor Yellow
 
-Write-Host "`n-> Abriendo Panel Web de Central en http://${IpAws}:8081 ..." -ForegroundColor Cyan
-Start-Process "http://${IpAws}:8081"
+if ($IpAws -eq "localhost" -or $IpAws -eq "127.0.0.1") {
+    # El panel es el Front en Node (#22). En local se levanta en Docker y habla con el Central de este PC.
+    Write-Host "-> Levantando el Front (panel web) en Docker, puerto 3000..." -ForegroundColor Cyan
+    docker rm -f wm_front_local 2>$null | Out-Null
+    docker build -q -f Front/Dockerfile -t wm-front . | Out-Null
+    docker run -d --name wm_front_local -p 3000:3000 --add-host host.docker.internal:host-gateway -e API_CENTRAL_URL=http://host.docker.internal:8081 wm-front | Out-Null
+}
+Write-Host "`n-> Abriendo el Panel Web (Front) en http://${IpAws}:3000 ..." -ForegroundColor Cyan
+Start-Process "http://${IpAws}:3000"
 
 Write-Host "-> Lanzando Estacion WS_01 (Puerto 5001)..." -ForegroundColor Green
 Lanzar-Monitor "WS_01" 5001
