@@ -330,7 +330,7 @@ public final class GestorCentral {
 
     public synchronized boolean cambiarEstado(String idWS, String nuevo, String motivo){
         String select = "SELECT estado, motivo_fs, alerta_clima, pendiente_parada FROM estaciones WHERE idWS = ?";
-        try (PreparedStatement ps = conexionBBDD.prepareStatement(sqlSelect)) {
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(select)) {
             ps.setString(1, idWS);
             ResultSet rs = ps.executeQuery();
             if (!rs.next()) return false;

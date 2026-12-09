@@ -41,20 +41,20 @@ class HiloServidor extends Thread {
                             String operario = (partes.length > 2) ? partes[2].trim() : null;
                             WM_Central.cortarAguaFuga(idWS, operario);
                         } else {
-                            ServidorWebCentral.registrarEvento("¡ALERTA! Fuga reportada en estación " + idWS);
+                            ApiCentral.registrarEvento("¡ALERTA! Fuga reportada en estación " + idWS);
                         }
                     } else if ("FIN_FUGA".equals(accion) && idWS != null) {
                         esMonitor = true;
                         WM_Central.notificarRecuperacionEstacion(idWS);
-                        ServidorWebCentral.registrarEvento("✅ Contingencia resuelta en estación " + idWS + " (Vuelve a DISPONIBLE)");
+                        ApiCentral.registrarEvento("✅ Contingencia resuelta en estación " + idWS + " (Vuelve a DISPONIBLE)");
                         System.out.println("\n[CENTRAL] Contingencia resuelta en " + idWS + ". Estación disponible nuevamente.");
                     } else if ("REGISTRO".equals(accion) && idWS != null) {
                         if ("<ACK>".equals(partes[0].trim())) {
                             esMonitor = true;
-                            ServidorWebCentral.registrarEvento("Estación autenticada y conectada: " + idWS);
+                            ApiCentral.registrarEvento("Estación autenticada y conectada: " + idWS);
                         } else {
                             esMonitor = false;
-                            ServidorWebCentral.registrarEvento("⛔ Registro DENEGADO: Estación no registrada (" + idWS + ")");
+                            ApiCentral.registrarEvento("⛔ Registro DENEGADO: Estación no registrada (" + idWS + ")");
                         }
                     }
                     escribirSocket(ProtocoloUtil.empaquetar(partes[0].trim()));
@@ -77,7 +77,7 @@ class HiloServidor extends Thread {
                     WM_Central.pararRiegoPorCaidaMonitor(idWS, operario);
                 }
                 System.out.println("\n[CENTRAL] Monitor de " + idWS + " desconectado -> Estación marcada como DESCONECTADA.");
-                ServidorWebCentral.registrarEvento("Monitor caído/desconectado: " + idWS + " pasa a DESCONECTADA");
+                ApiCentral.registrarEvento("Monitor caído/desconectado: " + idWS + " pasa a DESCONECTADA");
             }
             cerrarConexion();
         }
