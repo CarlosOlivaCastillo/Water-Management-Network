@@ -256,6 +256,27 @@ cd Front && npm install && npm start          # sin Docker: necesita Node 18+ y 
 
 ---
 
+## 🌧️ Alertas de clima (API_Central, `:8081`)
+
+Las enviará `WM_W` solo cuando cambie el tiempo de una ciudad. Central reacciona así:
+
+| Petición | Si la estación... | Resultado |
+| :--- | :--- | :--- |
+| `PUT /api/alertas/{id}` | está disponible | `FUERA_DE_SERVICIO` (motivo `CLIMA`) y orden de parada al Engine |
+| | está regando | el riego **termina con normalidad** y después pasa a `FUERA_DE_SERVICIO` (`CLIMA`) |
+| | ya está fuera de servicio, en fuga o desconectada | la alerta queda apuntada; conserva su estado y su motivo |
+| `DELETE /api/alertas/{id}` | estaba fuera por `CLIMA` | vuelve a `DISPONIBLE` |
+| | estaba bloqueada a mano (`CENTRAL`) | **no** se reactiva |
+
+Respuestas: `200` `{"idWS","alerta","resultado"}` · `400` sin id · `404` la estación no existe · `405` otro método. Con alerta activa no se puede regar ni activar la estación a mano.
+
+```bash
+curl -i -X PUT    localhost:8081/api/alertas/WS_01 -d '{"motivo":"Rain"}'   # el cuerpo es opcional
+curl -i -X DELETE localhost:8081/api/alertas/WS_01
+```
+
+---
+
 ## 🧪 Guion de Pruebas Paso a Paso para la Defensa en Laboratorio
 
 Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en el Ordenador 2 y el operario `FO_01` en el Ordenador 3:

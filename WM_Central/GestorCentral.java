@@ -102,7 +102,7 @@ public final class GestorCentral {
             }
             */
             // 2. Marcar estaciones como DESCONECTADA al reiniciar Central
-            String com = "UPDATE estaciones SET estado = 'DESCONECTADA', idFO = NULL, duracion = 0, fecha_inicio = NULL";
+            String com = "UPDATE estaciones SET estado = 'DESCONECTADA', idFO = NULL, duracion = 0, fecha_inicio = NULL, pendiente_parada = 0";
             try (PreparedStatement pstmt = conexionBBDD.prepareStatement(com)) {
                 pstmt.executeUpdate();
             }
@@ -272,14 +272,10 @@ public final class GestorCentral {
             return false;
         }
 
-        String sqlUpdate = "UPDATE estaciones SET estado = 'DISPONIBLE', idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
-        try (PreparedStatement psUpd = conexionBBDD.prepareStatement(sqlUpdate)) {
-            psUpd.setString(1, idWS);
-            return psUpd.executeUpdate() > 0;
-        } catch (SQLException e) {
-            System.out.println("Error al conectar estación: " + e.getMessage());
-            return false;
-        }
+        // Si ya consta fuera de servicio, se queda así. Si no, DISPONIBLE; y cambiarEstado
+        // la deja en FS (CLIMA) si hay una alerta de clima activa para ella (#23).
+        if (FS.equals(leerCampo(idWS, "estado"))) return true;
+        return cambiarEstado(idWS, "DISPONIBLE", null);
     }
 
     public synchronized List<String> obtenerIdsEstaciones() {
@@ -330,59 +326,75 @@ public final class GestorCentral {
     }
     */
 
-    public synchronized boolean cambiarEstado(String idWS, String nuevo, String motivo){
+    private static final String FS = "FUERA_DE_SERVICIO";
+
+    /**
+     * Punto único de cambio de estado (D9). Motivos de FUERA_DE_SERVICIO: CENTRAL, CLIMA, REVOCADA.
+     *
+     * Reglas del clima (#23):
+     *  - Alerta (FS, CLIMA) con la WS regando: no se corta el riego; se apunta pendiente_parada.
+     *  - Alerta sobre una WS ya fuera de servicio por otro motivo: se queda con su motivo.
+     *  - Cualquier vuelta a DISPONIBLE (fin de riego, fin de fuga, reconexión) con alerta activa
+     *    o parada pendiente acaba en FS (CLIMA).
+     *  - Fin de alerta (DISPONIBLE, CLIMA): solo reactiva si el motivo era CLIMA.
+     *  - Activar a mano con alerta activa: se quita el bloqueo manual, pero sigue fuera por CLIMA.
+     */
+    public synchronized boolean cambiarEstado(String idWS, String nuevo, String motivo) {
+        String actual, motivoActual;
+        boolean alerta, pendiente;
         String select = "SELECT estado, motivo_fs, alerta_clima, pendiente_parada FROM estaciones WHERE idWS = ?";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(select)) {
             ps.setString(1, idWS);
-            ResultSet rs = ps.executeQuery();
-            if (!rs.next()) return false;
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return false;
+                actual = rs.getString("estado");
+                motivoActual = rs.getString("motivo_fs");
+                alerta = rs.getInt("alerta_clima") == 1;
+                pendiente = rs.getInt("pendiente_parada") == 1;
+            }
 
-            String actual = rs.getString("estado");
-            String motivoFsActual = rs.getString("motivo_fs");
-            int alertaClima = rs.getString("alerta_clima") != null ? rs.getInt("alerta_clima") : 0;
-            int pendienteParada = rs.getInt("pendiente_parada");
+            boolean porClima = "CLIMA".equals(motivo);
 
-            // Si está REGANDO y se pide FUERA_DE_SERVICIO -> marcar pendiente_parada
-            if ("REGANDO".equals(actual) && "FUERA_DE_SERVICIO".equals(nuevo)) {
-                String sqlPend = "UPDATE estaciones SET pendiente_parada = 1, motivo_fs = ? WHERE idWS = ?";
-                try (PreparedStatement up = conexionBBDD.prepareStatement(sqlPend)) {
-                    up.setString(1, motivo);
-                    up.setString(2, idWS);
-                    return up.executeUpdate() > 0;
+            if (FS.equals(nuevo) && porClima) {
+                if ("REGANDO".equals(actual)) {
+                    try (PreparedStatement up = conexionBBDD.prepareStatement("UPDATE estaciones SET pendiente_parada = 1 WHERE idWS = ?")) {
+                        up.setString(1, idWS);
+                        return up.executeUpdate() > 0;
+                    }
+                }
+                if (FS.equals(actual) && motivoActual != null && !"CLIMA".equals(motivoActual)) {
+                    return true;   // ya está fuera de servicio por CENTRAL o REVOCADA: no se pisa el motivo
                 }
             }
 
-            // Si termina de REGAR y tenía pendiente_parada -> pasa a FS
-            if ("REGANDO".equals(actual) && "DISPONIBLE".equals(nuevo) && pendienteParada == 1) {
-                nuevo = "FUERA_DE_SERVICIO";
-                motivo = motivoFsActual;
+            if ("DISPONIBLE".equals(nuevo)) {
+                if (FS.equals(actual)) {
+                    if (porClima) {
+                        if (!"CLIMA".equals(motivoActual)) return false;      // bloqueada a mano: el clima no la reactiva
+                    } else if (alerta) {
+                        if ("CLIMA".equals(motivoActual)) return false;       // a mano no se salta una alerta de clima
+                        nuevo = FS;
+                        motivo = "CLIMA";
+                    }
+                } else if (alerta || pendiente) {
+                    nuevo = FS;
+                    motivo = "CLIMA";
+                }
             }
 
-            // Si estaba en FUERA_DE_SERVICIO y pasa a DISPONIBLE
-            if ("FUERA_DE_SERVICIO".equals(actual) && "DISPONIBLE".equals(nuevo)) {
-                // No reactivar por CLIMA si el motivo no era CLIMA
-                if ("CLIMA".equals(motivo) && motivoFsActual != null && !"CLIMA".equals(motivoFsActual)) {
-                    return false;
-                }
-                // No pasar a DISPONIBLE si sigue la alerta de CLIMA
-                if (alertaClima == 1 && !"CLIMA".equals(motivo)) {
-                    return false;
-                }
-            }
-            String sqlUpd = "UPDATE estaciones SET estado = ?, motivo_fs = ?, pendiente_parada = ? WHERE idWS = ?";
+            // Al salir de REGANDO se limpia el riego (operario, duración) y la parada pendiente
+            String sqlUpd = "UPDATE estaciones SET estado = ?, motivo_fs = ?, pendiente_parada = 0, "
+                          + "idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
             try (PreparedStatement up = conexionBBDD.prepareStatement(sqlUpd)) {
                 up.setString(1, nuevo);
-                if ("FUERA_DE_SERVICIO".equals(nuevo)) {
+                if (FS.equals(nuevo)) {
                     up.setString(2, motivo);
-                    up.setInt(3, 0);
                 } else if ("DISPONIBLE".equals(nuevo)) {
                     up.setNull(2, Types.VARCHAR);
-                    up.setInt(3, 0);
                 } else {
-                    up.setString(2, motivoFsActual);
-                    up.setInt(3, pendienteParada);
+                    up.setString(2, motivoActual);
                 }
-                up.setString(4, idWS);
+                up.setString(3, idWS);
                 return up.executeUpdate() > 0;
             }
         } catch (SQLException e) {
@@ -391,9 +403,95 @@ public final class GestorCentral {
         }
     }
 
+    // ------------------------------------------------------------------ Alertas de clima (#23)
 
+    /**
+     * Llega una alerta de clima para la WS. Devuelve lo que ha pasado:
+     *   NO_EXISTE          la WS no está registrada
+     *   FUERA_DE_SERVICIO  estaba disponible y pasa a FS (CLIMA)
+     *   PENDIENTE          estaba regando: termina el riego y después pasará a FS (CLIMA)
+     *   SIN_CAMBIO         ya estaba fuera de servicio, en fuga o desconectada; la alerta queda apuntada
+     */
+    public synchronized String aplicarAlertaClima(String idWS) {
+        String antes = leerCampo(idWS, "estado");
+        if (antes == null) return "NO_EXISTE";
+        actualizar("UPDATE estaciones SET alerta_clima = 1 WHERE idWS = ?", idWS);
+        if ("REGANDO".equals(antes)) {
+            cambiarEstado(idWS, FS, "CLIMA");
+            return "PENDIENTE";
+        }
+        if ("DISPONIBLE".equals(antes)) {
+            cambiarEstado(idWS, FS, "CLIMA");
+            return FS;
+        }
+        return "SIN_CAMBIO";
+    }
 
+    /**
+     * Se cancela la alerta de clima. Devuelve NO_EXISTE, DISPONIBLE (se ha reactivado) o SIN_CAMBIO
+     * (no estaba fuera de servicio por el clima: por ejemplo, bloqueada a mano).
+     */
+    public synchronized String cancelarAlertaClima(String idWS) {
+        String antes = leerCampo(idWS, "estado");
+        if (antes == null) return "NO_EXISTE";
+        actualizar("UPDATE estaciones SET alerta_clima = 0, pendiente_parada = 0 WHERE idWS = ?", idWS);
+        if (FS.equals(antes) && cambiarEstado(idWS, "DISPONIBLE", "CLIMA")) {
+            return "DISPONIBLE";
+        }
+        return "SIN_CAMBIO";
+    }
 
+    /** Motivo por el que la WS está fuera de servicio (CENTRAL, CLIMA, REVOCADA) o null. */
+    public synchronized String obtenerMotivoFS(String idWS) {
+        return FS.equals(leerCampo(idWS, "estado")) ? leerCampo(idWS, "motivo_fs") : null;
+    }
+
+    /** columna es siempre un literal del código, nunca texto de fuera. */
+    private String leerCampo(String idWS, String columna) {
+        try (PreparedStatement ps = conexionBBDD.prepareStatement("SELECT " + columna + " FROM estaciones WHERE idWS = ?")) {
+            ps.setString(1, idWS);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR al leer " + columna + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    private boolean actualizar(String sql, String idWS) {
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
+            ps.setString(1, idWS);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.out.println("ERROR al actualizar: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Datos de las estaciones para la API: {idWS, estado, ubicacion, idFO, ciudad, motivo_fs,
+     * alerta_clima, pendiente_parada, tieneClave}. obtenerEstaciones() se queda como está porque
+     * su formato lo usa el protocolo con el FO.
+     */
+    public synchronized List<String[]> obtenerDetalleEstaciones() {
+        List<String[]> filas = new ArrayList<>();
+        String sql = "SELECT idWS, estado, ubicacion, idFO, ciudad, motivo_fs, alerta_clima, pendiente_parada, "
+                   + "clave_aes IS NOT NULL AS tiene_clave FROM estaciones ORDER BY idWS";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                filas.add(new String[] {
+                    rs.getString("idWS"), rs.getString("estado"), rs.getString("ubicacion"), rs.getString("idFO"),
+                    rs.getString("ciudad"), FS.equals(rs.getString("estado")) ? rs.getString("motivo_fs") : null,
+                    rs.getInt("alerta_clima") == 1 ? "1" : "0", rs.getInt("pendiente_parada") == 1 ? "1" : "0",
+                    rs.getInt("tiene_clave") == 1 ? "1" : "0"
+                });
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR al obtener el detalle de estaciones: " + e.getMessage());
+        }
+        return filas;
+    }
 
     public synchronized boolean estaDisponible(String idWS) {
         String com = "SELECT estado FROM estaciones WHERE idWS = ?";
@@ -459,16 +557,14 @@ public final class GestorCentral {
         return false;
     }
 
+    /**
+     * Fin de un riego (temporizador, STOP del operario o del panel). Pasa por cambiarEstado para que,
+     * si llegó una alerta de clima durante el riego, la WS quede FUERA_DE_SERVICIO (CLIMA).
+     * Si no estaba regando no toca nada (antes ponía DISPONIBLE incluso a una WS bloqueada).
+     */
     public synchronized boolean finalizarRiego(String idWS) {
-        String com = "UPDATE estaciones SET estado = 'DISPONIBLE', idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
-        try (PreparedStatement pstmt = conexionBBDD.prepareStatement(com)) {
-            pstmt.setString(1, idWS);
-            int filasAfectadas = pstmt.executeUpdate();
-            return filasAfectadas > 0;
-        } catch (SQLException e) {
-            System.out.println("ERROR al finalizar el riego: " + e.getMessage());
-            return false;
-        }
+        if (!estaRegando(idWS)) return false;
+        return cambiarEstado(idWS, "DISPONIBLE", null);
     }
 
     public synchronized List<String> obtenerEstaciones() {

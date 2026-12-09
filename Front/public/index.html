@@ -272,6 +272,7 @@
                             <div class="flex justify-between"><span class="text-slate-400">Registrada</span><span class="font-medium text-emerald-400">sí</span></div>
                             <div class="flex justify-between"><span class="text-slate-400">Clave AES</span><span class="font-medium">${textoClave(e)}</span></div>
                             <div class="flex justify-between"><span class="text-slate-400">Operario</span><span class="font-medium text-cyan-300">${esc(e.operador) || '-'}</span></div>
+                            ${e.alertaClima ? `<div class="flex justify-between"><span class="text-slate-400">Clima</span><span class="font-medium text-amber-300"><i class="fa-solid fa-cloud-bolt mr-1"></i>${e.pendienteParada ? 'alerta: parará al acabar el riego' : 'alerta activa'}</span></div>` : ''}
                         </div>
                         <div class="grid grid-cols-2 gap-2 bg-slate-950/80 p-3 rounded-xl border border-slate-800">
                             <div><span class="text-[10px] text-slate-400 uppercase font-semibold">Caudal</span><div class="text-base font-bold text-emerald-400">${lmin.toFixed(1)} <span class="text-xs font-normal text-slate-400">L/min</span></div></div>
@@ -319,6 +320,7 @@
                 const id = esc(e.idWS), motivo = e.motivo || e.motivoFs;
                 if (e.estado === 'FUGA') lineas.push(fila('fa-triangle-exclamation', 'text-rose-300', `<b>${id}</b>: avería o fuga (el Engine no responde OK).`));
                 else if (e.estado === 'FUERA_DE_SERVICIO') lineas.push(fila('fa-ban', 'text-amber-300', `<b>${id}</b>: fuera de servicio${motivo ? ' (' + esc(motivo) + ')' : ''}.`));
+                else if (e.pendienteParada) lineas.push(fila('fa-cloud-bolt', 'text-amber-300', `<b>${id}</b>: alerta de clima durante el riego. Quedará fuera de servicio cuando termine.`));
                 else if (e.estado === 'DESCONECTADA') lineas.push(fila('fa-power-off', 'text-slate-400', `<b>${id}</b>: registrada pero sin conexión con Central.`));
             });
             document.getElementById('lista-incidencias').innerHTML =
@@ -355,8 +357,9 @@
                 return;
             }
             const enAlerta = estaciones.filter(e => e.alertaClima === true || e.alertaClima === 1 || (e.motivo || e.motivoFs) === 'CLIMA');
-            el.innerHTML = enAlerta.map(e => fila('fa-cloud-bolt', 'text-amber-300', `<b>${esc(e.idWS)}</b>: alerta de clima`)).join('')
-                + pendiente('/api/clima', '#13 y #24');
+            el.innerHTML = (enAlerta.map(e => fila('fa-cloud-bolt', 'text-amber-300', `<b>${esc(e.idWS)}</b>${e.ciudad ? ' (' + esc(e.ciudad) + ')' : ''}: alerta de clima`)).join('')
+                || fila('fa-sun', 'text-slate-300', 'Ninguna estación con alerta de clima.'))
+                + '<div class="pt-2">' + pendiente('/api/clima', '#13 y #24') + '</div>';
         }
 
         function pintarAuditoria(r) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #22 (Front), #4, #5, #6 y resiliencia R1.
+# Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #22 (Front), #23 (clima), #4, #5, #6 y resiliencia R1.
 # Necesita curl, python3 y los certificados (bash certs/generar.sh).
 # Uso (desde la raíz del repo, con el sistema levantado):
 #   docker compose up -d --build broker central registry front ws01_monitor ws01_engine ws02_monitor ws02_engine && docker compose build fo
@@ -13,6 +13,8 @@ espera_estado() { for i in $(seq 1 $3); do [ "$(estado $1)" = "$2" ] && return; 
 REG=https://localhost:8090/registry/ws
 codigo() { curl -s -m 5 --cacert certs/wm-cert.pem -o /dev/null -w '%{http_code}' "$@"; }   # 000 = no hubo conexión
 menu() { python3 "$(dirname "$0")/tecla.py" "$1" "$2"; }   # escribe una opción en el menú de un Monitor
+campo() { curl -s localhost:8081/api/estaciones | grep -o "{\"idWS\":\"$1\"[^}]*}" | grep -o "\"$2\":[^,}]*" | sed 's/.*://;s/"//g'; }   # campo WS_01 motivo
+alerta() { curl -s -o /dev/null -w '%{http_code}' -X "$1" localhost:8081/api/alertas/$2; }   # alerta PUT|DELETE WS_01 (lo que hará WM_W)
 cred() { docker exec "$1" sh -c "test -s /cred/cred_$2.txt && echo si || echo no"; }
 
 echo "== #15 Los monitores (AUTO_ALTA) se dan de alta solos por HTTPS y guardan su credencial"
@@ -94,6 +96,52 @@ check "PARAR a WS_01" "$(cuenta $T 'Enviado PARAR_RIEGO#WS_01 ')" 1
 check "PARAR a WS_02" "$(cuenta $T 'Enviado PARAR_RIEGO#WS_02 ')" 1
 check "sin PARAR#ALL" "$(cuenta $T 'PARAR_RIEGO#ALL')" 0
 check "WS_01 disponible" "$(estado WS_01)" DISPONIBLE; check "WS_02 disponible" "$(estado WS_02)" DISPONIBLE
+
+echo "== #23.1 Alerta de clima con la WS disponible: FUERA_DE_SERVICIO (CLIMA) y orden de parada"
+T=$(date -u +%FT%TZ); check "PUT alerta" "$(alerta PUT WS_01)" 200; sleep 1
+check "WS_01 fuera de servicio" "$(estado WS_01)" FUERA_DE_SERVICIO; check "motivo CLIMA" "$(campo WS_01 motivo)" CLIMA
+check "orden de parada enviada" "$(cuenta $T 'Enviado PARAR_RIEGO#WS_01 ')" 1
+web "idWS=WS_01&accion=START&duracion=5" riego >/dev/null; sleep 1; check "no se puede regar con alerta" "$(estado WS_01)" FUERA_DE_SERVICIO
+web "idWS=WS_01&accion=ACTIVAR" estado >/dev/null; sleep 1; check "activar a mano no salta la alerta" "$(estado WS_01)" FUERA_DE_SERVICIO
+check "PUT repetido no cambia nada" "$(alerta PUT WS_01)" 200
+check "DELETE alerta" "$(alerta DELETE WS_01)" 200; sleep 1; check "WS_01 vuelve a disponible" "$(estado WS_01)" DISPONIBLE
+
+echo "== #23.2 Alerta durante un riego: el riego termina y después pasa a FS (CLIMA)"
+T=$(date -u +%FT%TZ); web "idWS=WS_01&accion=START&duracion=7" riego >/dev/null; sleep 2
+check "PUT alerta" "$(alerta PUT WS_01)" 200; sleep 1
+check "sigue regando" "$(estado WS_01)" REGANDO; check "parada pendiente" "$(campo WS_01 pendienteParada)" true
+check "no se ha mandado parar" "$(cuenta $T 'Enviado PARAR_RIEGO#WS_01 ')" 0
+sleep 7; check "al acabar: fuera de servicio" "$(estado WS_01)" FUERA_DE_SERVICIO; check "motivo CLIMA" "$(campo WS_01 motivo)" CLIMA
+check "DELETE alerta" "$(alerta DELETE WS_01)" 200; sleep 1; check "WS_01 vuelve a disponible" "$(estado WS_01)" DISPONIBLE
+
+echo "== #23.3 Alerta que se cancela antes de acabar el riego: no pasa nada"
+web "idWS=WS_01&accion=START&duracion=6" riego >/dev/null; sleep 2
+alerta PUT WS_01 >/dev/null; sleep 1; alerta DELETE WS_01 >/dev/null
+check "parada pendiente anulada" "$(campo WS_01 pendienteParada)" false
+sleep 6; check "acaba disponible" "$(estado WS_01)" DISPONIBLE
+
+echo "== #23.4 Una WS bloqueada a mano NO se reactiva al cancelar la alerta"
+web "idWS=WS_02&accion=BLOQUEAR" estado >/dev/null; sleep 1; check "bloqueada a mano" "$(campo WS_02 motivo)" CENTRAL
+check "PUT alerta" "$(alerta PUT WS_02)" 200; check "el motivo sigue siendo CENTRAL" "$(campo WS_02 motivo)" CENTRAL
+check "DELETE alerta" "$(alerta DELETE WS_02)" 200; sleep 1
+check "sigue fuera de servicio" "$(estado WS_02)" FUERA_DE_SERVICIO; check "motivo CENTRAL" "$(campo WS_02 motivo)" CENTRAL
+alerta PUT WS_02 >/dev/null; web "idWS=WS_02&accion=ACTIVAR" estado >/dev/null; sleep 1
+check "activar con alerta: sigue fuera, ahora por CLIMA" "$(campo WS_02 motivo)" CLIMA
+alerta DELETE WS_02 >/dev/null; sleep 1; check "fin de alerta: disponible" "$(estado WS_02)" DISPONIBLE
+
+echo "== #23.5 La alerta sobrevive a un reinicio del Monitor, y errores de la API"
+alerta PUT WS_02 >/dev/null; docker compose restart ws02_monitor >/dev/null 2>&1; sleep 8
+check "tras reconectar sigue fuera por CLIMA" "$(campo WS_02 motivo)" CLIMA
+alerta DELETE WS_02 >/dev/null; espera_estado WS_02 DISPONIBLE 10; check "WS_02 disponible" "$(estado WS_02)" DISPONIBLE
+check "alerta de una WS que no existe" "$(alerta PUT WS_99)" 404
+check "sin id" "$(alerta PUT '')" 400
+check "método no permitido" "$(alerta GET WS_01)" 405
+
+echo "== #8 Bloquear a mano durante un riego: corta ya (no espera)"
+web "idWS=WS_01&accion=START&duracion=30" riego >/dev/null; sleep 2
+web "idWS=WS_01&accion=BLOQUEAR" estado >/dev/null; sleep 1
+check "fuera de servicio al momento" "$(estado WS_01)" FUERA_DE_SERVICIO; check "motivo CENTRAL" "$(campo WS_01 motivo)" CENTRAL
+web "idWS=WS_01&accion=ACTIVAR" estado >/dev/null; sleep 1; check "WS_01 disponible" "$(estado WS_01)" DISPONIBLE
 
 echo "== #6 Reinicio del Monitor: el Engine se reconecta sin rearrancar"
 T=$(date -u +%FT%TZ); docker compose restart ws01_monitor >/dev/null 2>&1; sleep 8

@@ -393,6 +393,7 @@ public class WM_Central {
             caudalActual.put(idWS, 0.0);
             ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
             ApiCentral.registrarEvento("Riego finalizado en " + idWS + " (Total: " + litrosTotales + " L)");
+            avisarSiFueraPorClima(idWS);
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
             enviarFO(idWS, idFO, msgFin);
@@ -419,6 +420,7 @@ public class WM_Central {
             caudalActual.put(idWS, 0.0);
             ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
             ApiCentral.registrarEvento("Fin temporizado de riego en " + idWS + " (Total: " + litrosTotales + " L)");
+            avisarSiFueraPorClima(idWS);
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
             enviarFO(idWS, idFO, msgFin);
@@ -447,6 +449,54 @@ public class WM_Central {
         if (!GestorCentral.getInstance().estaRegando(idWS)) return false;
         procesarPeticionFO("STOP_RIEGO#" + idWS);
         return true;
+    }
+
+    // ---------------------------------------------------------------- Alertas de clima (#23)
+
+    /**
+     * WM_W avisa de mal tiempo en la ciudad de esta WS (PUT /api/alertas/{id}).
+     * Devuelve NO_EXISTE, FUERA_DE_SERVICIO, PENDIENTE o SIN_CAMBIO (ver GestorCentral.aplicarAlertaClima).
+     */
+    public static String alertaClima(String idWS, String detalle) {
+        String resultado = GestorCentral.getInstance().aplicarAlertaClima(idWS);
+        String extra = (detalle == null || detalle.isEmpty()) ? "" : " [" + detalle + "]";
+        switch (resultado) {
+            case "FUERA_DE_SERVICIO":
+                // No estaba regando, pero se manda la parada igualmente: el Engine debe quedar cerrado seguro
+                enviarEngine("PARAR_RIEGO#" + idWS, idWS);
+                caudalActual.put(idWS, 0.0);
+                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + ": pasa a FUERA DE SERVICIO (CLIMA)");
+                break;
+            case "PENDIENTE":
+                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + " durante un riego: terminará y después quedará FUERA DE SERVICIO");
+                break;
+            case "SIN_CAMBIO":
+                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + ": apuntada (la estación no estaba disponible)");
+                break;
+            default:
+                break;
+        }
+        System.out.println("[CLIMA] Alerta en " + idWS + " -> " + resultado);
+        return resultado;
+    }
+
+    /** WM_W avisa de que el tiempo vuelve a ser bueno (DELETE /api/alertas/{id}). Devuelve NO_EXISTE, DISPONIBLE o SIN_CAMBIO. */
+    public static String finAlertaClima(String idWS) {
+        String resultado = GestorCentral.getInstance().cancelarAlertaClima(idWS);
+        if ("DISPONIBLE".equals(resultado)) {
+            ApiCentral.registrarEvento("☀️ Fin de la alerta de clima en " + idWS + ": vuelve a DISPONIBLE");
+        } else if ("SIN_CAMBIO".equals(resultado)) {
+            ApiCentral.registrarEvento("☀️ Fin de la alerta de clima en " + idWS + " (su estado no dependía del clima: no cambia)");
+        }
+        System.out.println("[CLIMA] Fin de alerta en " + idWS + " -> " + resultado);
+        return resultado;
+    }
+
+    /** Tras acabar un riego: si había una alerta de clima esperando, la WS ha quedado fuera de servicio. */
+    private static void avisarSiFueraPorClima(String idWS) {
+        if ("CLIMA".equals(GestorCentral.getInstance().obtenerMotivoFS(idWS))) {
+            ApiCentral.registrarEvento("🌧️ " + idWS + " terminó su riego con una alerta de clima activa: pasa a FUERA DE SERVICIO (CLIMA)");
+        }
     }
 
     public static void bloquearEstacion(String idWS) {

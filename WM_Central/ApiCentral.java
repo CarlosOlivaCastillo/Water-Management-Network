@@ -58,6 +58,7 @@ public class ApiCentral {
             servidorHttp.createContext("/api/riego", new ControlRiegoApiHandler());
             servidorHttp.createContext("/api/estado", new CambiarEstadoApiHandler());
             servidorHttp.createContext("/api/emergencia", new ParadaEmergenciaApiHandler());
+            servidorHttp.createContext("/api/alertas", new AlertasApiHandler());   // #23: las consume WM_W
 
             servidorHttp.start();
             System.out.println("[WEB DASHBOARD] Servidor Web activo en: http://localhost:" + puertoHttp + "/");
@@ -111,31 +112,32 @@ public class ApiCentral {
                 return;
             }
 
-            List<String> rawEstaciones = GestorCentral.getInstance().obtenerEstaciones();
+            List<String[]> filas = GestorCentral.getInstance().obtenerDetalleEstaciones();
             StringBuilder json = new StringBuilder("[");
 
-            for (int i = 0; i < rawEstaciones.size(); i++) {
-                String[] partes = rawEstaciones.get(i).split("#");
-                String id = partes.length > 0 ? partes[0] : "";
-                String estado = partes.length > 1 ? partes[1] : "";
-                String ubicacion = partes.length > 2 ? partes[2] : "";
-                String operador = partes.length > 3 ? partes[3] : "-";
-
+            for (int i = 0; i < filas.size(); i++) {
+                String[] f = filas.get(i);   // idWS, estado, ubicacion, idFO, ciudad, motivo, alerta, pendiente, tieneClave
+                String id = f[0];
                 DatosTelemetria telem = mapaTelemetria.get(id);
                 double caudal = telem != null ? telem.caudal : 0.0;
                 double volumen = telem != null ? telem.volumenAcumulado : 0.0;
 
                 json.append("{")
-                    .append("\"idWS\":\"").append(id).append("\",")
-                    .append("\"estado\":\"").append(estado).append("\",")
-                    .append("\"ubicacion\":\"").append(ubicacion).append("\",")
-                    .append("\"operador\":\"").append(operador).append("\",")
+                    .append("\"idWS\":\"").append(escaparJson(id)).append("\",")
+                    .append("\"estado\":\"").append(escaparJson(f[1])).append("\",")
+                    .append("\"ubicacion\":\"").append(escaparJson(f[2])).append("\",")
+                    .append("\"operador\":\"").append(f[3] != null ? escaparJson(f[3]) : "-").append("\",")
+                    .append("\"ciudad\":\"").append(escaparJson(f[4])).append("\",")
+                    .append("\"motivo\":").append(f[5] != null ? "\"" + escaparJson(f[5]) + "\"" : "null").append(",")
+                    .append("\"alertaClima\":").append("1".equals(f[6])).append(",")
+                    .append("\"pendienteParada\":").append("1".equals(f[7])).append(",")
+                    .append("\"tieneClave\":").append("1".equals(f[8])).append(",")
                     .append("\"caudal\":").append(String.format(Locale.US, "%.2f", caudal)).append(",")
                     .append("\"caudalLMin\":").append(String.format(Locale.US, "%.2f", caudal * 60)).append(",")
                     .append("\"volumen\":").append(String.format(Locale.US, "%.2f", volumen))
                     .append("}");
 
-                if (i < rawEstaciones.size() - 1) {
+                if (i < filas.size() - 1) {
                     json.append(",");
                 }
             }
@@ -147,6 +149,65 @@ public class ApiCentral {
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(resp);
             }
+        }
+    }
+
+    private static String escaparJson(String s) {
+        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    /**
+     * Alertas de clima (#23). Las envía WM_W solo cuando el tiempo de una ciudad cambia.
+     *   PUT    /api/alertas/{idWS}   hay alerta: la WS pasa a FUERA_DE_SERVICIO (CLIMA), o queda pendiente si está regando
+     *   DELETE /api/alertas/{idWS}   fin de la alerta: vuelve a DISPONIBLE solo si estaba fuera por el clima
+     * Respuestas: 200 con el resultado, 400 sin id, 404 si la WS no existe, 405 otro método.
+     * El PUT puede llevar un cuerpo opcional {"motivo":"Rain"}, que solo se usa para el registro de eventos.
+     */
+    private static class AlertasApiHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            configurarCORS(exchange);
+            String metodo = exchange.getRequestMethod().toUpperCase();
+            if ("OPTIONS".equals(metodo)) {
+                exchange.sendResponseHeaders(204, -1);
+                return;
+            }
+            String cuerpo = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String resto = exchange.getRequestURI().getPath().substring("/api/alertas".length());
+            String idWS = resto.replaceAll("^/+|/+$", "");
+
+            if (!metodo.equals("PUT") && !metodo.equals("DELETE")) {
+                responderJson(exchange, 405, "{\"error\":\"Usa PUT o DELETE sobre /api/alertas/{idWS}\"}");
+                return;
+            }
+            if (!idWS.matches("[A-Za-z0-9_-]{1,32}")) {
+                responderJson(exchange, 400, "{\"error\":\"Falta el id de la estación: /api/alertas/{idWS}\"}");
+                return;
+            }
+
+            String resultado;
+            if (metodo.equals("PUT")) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"motivo\"\\s*:\\s*\"([A-Za-z0-9 _.,:-]{1,40})\"").matcher(cuerpo);
+                resultado = WM_Central.alertaClima(idWS, m.find() ? m.group(1) : null);
+            } else {
+                resultado = WM_Central.finAlertaClima(idWS);
+            }
+
+            if ("NO_EXISTE".equals(resultado)) {
+                responderJson(exchange, 404, "{\"error\":\"No existe la estación " + idWS + "\"}");
+                return;
+            }
+            responderJson(exchange, 200, "{\"idWS\":\"" + idWS + "\",\"alerta\":" + metodo.equals("PUT")
+                    + ",\"resultado\":\"" + resultado + "\"}");
+        }
+    }
+
+    private static void responderJson(HttpExchange exchange, int codigo, String json) throws IOException {
+        byte[] resp = json.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+        exchange.sendResponseHeaders(codigo, resp.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(resp);
         }
     }
 
