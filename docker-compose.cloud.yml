@@ -1,8 +1,16 @@
 # ==============================================================================
-# ESCENARIO CLOUD (Railway / AWS EC2): WM_Central + WM_Registry + Front + BD SQLite + Kafka
-# Uso:
-#   export IP_PUBLICA_CLOUD=<TU_IP_PUBLICA_AWS_O_HOST>
-#   docker compose -f docker-compose.cloud.yml up -d --build
+# ESCENARIO CLOUD (AWS EC2 / Railway): WM_Central + API_Central + WM_Registry + Front + BD SQLite + Kafka
+#
+# Uso recomendado en la instancia EC2 (#29): ./deploy/ec2_desplegar.sh
+#   (instala Docker, crea el swap, el .env con claves aleatorias, los certificados con la IP pública y levanta todo)
+#
+# Uso a mano:
+#   cp .env.example .env        # y rellena IP_PUBLICA_CLOUD, KEYSTORE_PASS, TRUSTSTORE_PASS, REGISTRY_API_KEY
+#   bash certs/generar.sh <IP_PUBLICA_CLOUD>   # con KEYSTORE_PASS y TRUSTSTORE_PASS del .env exportadas
+#   docker compose -f docker-compose.cloud.yml --env-file .env up -d --build
+#
+# Las variables salen del .env (con sudo, un "export" no llega a Docker: por eso van en el fichero).
+# Memoria pensada para una instancia pequeña (2-4 GB + 2 GB de swap): Kafka + 2 JVM + Node.
 # ==============================================================================
 services:
   broker:
@@ -15,13 +23,21 @@ services:
       KAFKA_HEAP_OPTS: "-Xmx350M -Xms350M"
       KAFKA_CFG_NODE_ID: 0
       KAFKA_CFG_PROCESS_ROLES: controller,broker
+      # Fijo: con los datos en un volumen, el ID del clúster tiene que ser el mismo en cada arranque
+      KAFKA_KRAFT_CLUSTER_ID: ${KAFKA_CLUSTER_ID:-Im9n9-XSRwGzI-Z2gz6vyA}
       KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,PLAINTEXT_INTERNAL://:29092,CONTROLLER://:9093
       KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
       KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@broker:9093
       KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      # Los clientes de fuera (PCs del laboratorio) reciben esta dirección: tiene que ser la IP pública
       KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://${IP_PUBLICA_CLOUD:-localhost}:9092,PLAINTEXT_INTERNAL://broker:29092
       KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      # Volumen nombrado en la ruta por defecto de bitnami (/bitnami/kafka): Docker lo crea con el
+      # dueño de la imagen (usuario 1001), así que no hay problemas de permisos. Un restart no pierde los topics.
+      - kafka_datos:/bitnami/kafka
+    mem_limit: 768m
     restart: unless-stopped
 
   central:
@@ -31,7 +47,7 @@ services:
       dockerfile: WM_Central/Dockerfile
     container_name: wm_central
     ports:
-      - "8080:8080" # Sockets TCP para Monitores WM_WS_M
+      - "8080:8080" # Sockets TCP (TLS) para Monitores WM_WS_M
       - "8081:8081" # API_Central (JSON). El panel está en el Front, puerto 3000
     environment:
       PUERTO_CENTRAL: 8080
@@ -39,12 +55,14 @@ services:
       PUERTO_KAFKA: 29092
       RUTA_BD: /datos/watermanagement.db
       KEYSTORE_PASS: ${KEYSTORE_PASS:-watermanagement}
+      JAVA_TOOL_OPTIONS: "-Xmx256m -Xss512k"   # que la JVM no se coma la RAM de una instancia pequeña
     volumes:
       - ./certs/wm-keystore.p12:/certs/wm-keystore.p12:ro   # socket TLS con los Monitores (#16)
       # Carpeta entera (no solo el .db): con WAL SQLite crea también -wal y -shm al lado
       - ./datos:/datos
     depends_on:
       - broker
+    mem_limit: 512m
     restart: unless-stopped
 
   registry:
@@ -58,9 +76,15 @@ services:
     environment:
       PUERTO_REGISTRY: 8090
       RUTA_BD: /datos/watermanagement.db
+      KEYSTORE_PASS: ${KEYSTORE_PASS:-watermanagement}   # el mismo keystore que Central (antes no se le pasaba)
+      # Altas protegidas: POST /registry/ws exige X-Api-Key. Vacía = altas sin proteger (aviso al arrancar)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-}
+      TOKEN_TTL_MIN: ${TOKEN_TTL_MIN:-1440}   # vida del token de cada estación, en minutos
+      JAVA_TOOL_OPTIONS: "-Xmx192m -Xss512k"
     volumes:
       - ./datos:/datos   # misma carpeta que central (D2)
       - ./certs:/certs:ro   # keystore: bash certs/generar.sh <IP_PUBLICA>
+    mem_limit: 384m
     restart: unless-stopped
 
   front:
@@ -74,6 +98,11 @@ services:
     environment:
       PUERTO_FRONT: 3000
       API_CENTRAL_URL: http://central:8081
+      NODE_OPTIONS: "--max-old-space-size=128"
     depends_on:
       - central
+    mem_limit: 256m
     restart: unless-stopped
+
+volumes:
+  kafka_datos:   # topics y offsets de Kafka (sobreviven a restart y a up --force-recreate; se borran con down -v)

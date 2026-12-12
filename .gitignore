@@ -11,3 +11,4 @@ cred_*.txt
 *.db-wal
 node_modules/
 audit.log
+.env
