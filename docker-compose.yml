@@ -42,8 +42,10 @@ services:
       IP_KAFKA: broker
       PUERTO_KAFKA: 29092
       RUTA_BD: /datos/watermanagement.db
+      KEYSTORE_PASS: ${KEYSTORE_PASS:-watermanagement}
     volumes:
       - bd_central:/datos   # misma BD que wm_registry (D2)
+      - ./certs/wm-keystore.p12:/certs/wm-keystore.p12:ro   # socket TLS con los Monitores (#16)
     depends_on:
       - broker
     restart: unless-stopped

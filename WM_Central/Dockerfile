@@ -16,7 +16,9 @@ COPY --from=builder /app/out/ ./
 ENV PUERTO_CENTRAL=8080 \
     IP_KAFKA=broker \
     PUERTO_KAFKA=29092 \
-    PORT=8081
+    PORT=8081 \
+    KEYSTORE=/certs/wm-keystore.p12 \
+    AUDIT_LOG=/datos/audit.log
 
 EXPOSE 8080 8081
 

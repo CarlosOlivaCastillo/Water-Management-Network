@@ -48,7 +48,7 @@ class HiloServidor extends Thread {
                         WM_Central.notificarRecuperacionEstacion(idWS);
                         ApiCentral.registrarEvento("✅ Contingencia resuelta en estación " + idWS + " (Vuelve a DISPONIBLE)");
                         System.out.println("\n[CENTRAL] Contingencia resuelta en " + idWS + ". Estación disponible nuevamente.");
-                    } else if ("REGISTRO".equals(accion) && idWS != null) {
+                    } else if (("REGISTRO".equals(accion) || "AUTH".equals(accion)) && idWS != null) {
                         if ("<ACK>".equals(partes[0].trim())) {
                             esMonitor = true;
                             ApiCentral.registrarEvento("Estación autenticada y conectada: " + idWS);
@@ -57,7 +57,8 @@ class HiloServidor extends Thread {
                             ApiCentral.registrarEvento("⛔ Registro DENEGADO: Estación no registrada (" + idWS + ")");
                         }
                     }
-                    escribirSocket(ProtocoloUtil.empaquetar(partes[0].trim()));
+                    String salida = ("AUTH".equals(accion)) ? respuesta : partes[0].trim();
+                    escribirSocket(ProtocoloUtil.empaquetar(salida));
                 } catch (Exception e) {
                     System.out.println("Trama corrupta o LRC inválido: " + e.getMessage());
                     escribirSocket(ProtocoloUtil.empaquetar("<NACK>"));
