@@ -4,9 +4,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
@@ -54,6 +56,16 @@ public class WM_WS_M {
     private static volatile boolean registryCaido = false;   // el último intento con el Registry no tuvo respuesta
     private static volatile boolean centralPerdida = false;  // se perdió (o no se pudo abrir) la conexión con Central
     private static final DateTimeFormatter FORMATO_FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+    // H1/H3: el token en memoria es bueno pero no se pudo escribir en disco: el hilo de vigilancia reintenta guardarlo
+    private static volatile boolean credencialSinGuardar = false;
+    // H2/H4: ya se avisó de que la renovación automática falla por algo pasajero (no repetir cada 2,5 s)
+    private static volatile boolean avisoRenovacionPendiente = false;
+
+    /** H2/H4: resultado de renovar. TRANSITORIO = Registry sin respuesta o 5xx: se puede reintentar. */
+    private enum Renovacion { OK, TRANSITORIO, RECHAZADO }
+
+    /** H5: HECHO = ya se gestionó; CADUCADO = hay que renovar; REINTENTAR = CRED_INVALIDA con un token ya sustituido. */
+    private enum ResultadoAuth { HECHO, CADUCADO, REINTENTAR }
 
     /**
      * B1: Central contesta algo que no se entiende (trama con LRC mal, respuesta que no se descifra con
@@ -104,6 +116,7 @@ public class WM_WS_M {
             while (true) {
                 try {
                     Thread.sleep(2500);
+                    if (credencialSinGuardar) reintentarGuardarCredencial();
                     if (!activa) {
                         // Sin credencial no se intenta conectar. Con AUTO_ALTA el Monitor se registra solo.
                         if (autoAlta && token == null && altaEnRegistry()) {
@@ -163,17 +176,31 @@ public class WM_WS_M {
 
     /** manual = lo pide el operario con la opción 3: es lo único que levanta una revocación (D7). */
     private static void conectarConCentral(boolean manual) {
-        if (!intentarAuth(manual)) return;
+        if (auth(manual) != ResultadoAuth.CADUCADO) return;
         // B3: token caducado. No es una revocación (D7 no aplica): se renueva solo y se repite el AUTH.
         // Se hace FUERA de lockCentral: renovarToken() es synchronized y la baja coge esos dos candados en el otro orden.
-        System.out.println("[SEGURIDAD] Token caducado: renovándolo en WM_Registry...");
-        if (!renovarToken()) {
-            activa = false;
-            System.out.println("[ERROR] No se ha podido renovar el token caducado: la estación no se conecta a WM_Central."
-                    + " Renuévalo con la opción 4 (o Baja + Alta) y autentica con la 3.");
+        // H2/H4: el aviso se da una vez; si el Registry sigue sin responder, el hilo de vigilancia reintenta en silencio.
+        boolean avisar = manual || !avisoRenovacionPendiente;
+        if (avisar) System.out.println("[SEGURIDAD] Token caducado: renovándolo en WM_Registry...");
+        Renovacion ren = renovarToken(avisar);
+        if (ren == Renovacion.TRANSITORIO) {
+            // Fallo pasajero: la estación sigue activa y el hilo de vigilancia lo vuelve a intentar en la siguiente vuelta
+            centralConectada = false;
+            if (avisar) {
+                avisoRenovacionPendiente = true;
+                System.out.println("[ERROR] No se ha podido renovar el token caducado por un fallo pasajero del Registry:"
+                        + " se reintentará automáticamente cada pocos segundos (sin repetir este aviso).");
+            }
             return;
         }
-        if (intentarAuth(manual)) {   // un solo reintento: no se entra en bucle
+        avisoRenovacionPendiente = false;
+        if (ren == Renovacion.RECHAZADO) {
+            activa = false;   // rechazo definitivo (401/403/404): reintentar no arreglaría nada
+            System.out.println("[ERROR] No se ha podido renovar el token caducado: la estación no se conecta a WM_Central."
+                    + " " + textoBajaAlta() + " Después autentica con la 3.");
+            return;
+        }
+        if (auth(manual) == ResultadoAuth.CADUCADO) {   // un solo reintento: no se entra en bucle
             activa = false;
             System.out.println("[ERROR] WM_Central sigue viendo caducado el token recién renovado (¿relojes desajustados?)."
                     + " La estación no se conecta.");
@@ -181,11 +208,26 @@ public class WM_WS_M {
     }
 
     /**
-     * AUTH por el socket TLS. Devuelve true solo si Central responde <NACK>#TOKEN_CADUCADO (el que llama lo renueva);
-     * en el resto de casos ya ha hecho lo que tocaba y devuelve false.
+     * H5: AUTH con un reintento si Central dice CRED_INVALIDA pero el token ya se había renovado entre medias
+     * (opción 4 a la vez que el hilo de vigilancia): ese rechazo es del token viejo, no de la credencial actual.
      */
-    private static boolean intentarAuth(boolean manual) {
+    private static ResultadoAuth auth(boolean manual) {
+        ResultadoAuth res = intentarAuth(manual, true);
+        if (res == ResultadoAuth.REINTENTAR) {
+            System.out.println("[SEGURIDAD] El token cambió mientras se autenticaba: se repite el AUTH con el token nuevo.");
+            res = intentarAuth(manual, false);
+        }
+        return res;
+    }
+
+    /**
+     * AUTH por el socket TLS. Devuelve CADUCADO si Central responde <NACK>#TOKEN_CADUCADO (el que llama lo renueva),
+     * REINTENTAR si responde CRED_INVALIDA a un token que ya no es el actual (H5, solo con puedeReintentar);
+     * en el resto de casos ya ha hecho lo que tocaba y devuelve HECHO.
+     */
+    private static ResultadoAuth intentarAuth(boolean manual, boolean puedeReintentar) {
         synchronized (lockCentral) {
+            String tokenUsado = token;   // H5: para saber luego si el rechazo era de un token ya sustituido
             try {
                 cerrarSocketCentral();
                 SSLContext ctx = TlsUtil.contextoCliente();
@@ -198,13 +240,13 @@ public class WM_WS_M {
                 entradaCentral = new DataInputStream(skCentral.getInputStream());
 
                 // #16: AUTH#id#token por el socket TLS; Central devuelve la clave AES de la estación
-                if (token == null) {
+                if (tokenUsado == null) {
                     System.out.println("[ERROR] Sin token de Registry. Da de alta la estación primero.");
                     centralConectada = false;
                     cerrarSocketCentral();
-                    return false;
+                    return ResultadoAuth.HECHO;
                 }
-                String mensajeRegistro = "AUTH#" + idWS + "#" + token + (manual ? "#MANUAL" : "");
+                String mensajeRegistro = "AUTH#" + idWS + "#" + tokenUsado + (manual ? "#MANUAL" : "");
                 salidaCentral.writeUTF(ProtocoloUtil.empaquetar(mensajeRegistro));
                 String ackTrama = entradaCentral.readUTF();
                 String ack;
@@ -216,7 +258,7 @@ public class WM_WS_M {
                     centralConectada = false;
                     centralPerdida = true;
                     cerrarSocketCentral();
-                    return false;
+                    return ResultadoAuth.HECHO;
                 }
 
                 if (ack.startsWith("<NACK>")) {
@@ -227,24 +269,26 @@ public class WM_WS_M {
                         centralPerdida = true;
                         avisarIninteligible("WM_Central no entiende nuestra trama de AUTH y responde <NACK>");
                     } else if (ack.contains("TOKEN_CADUCADO")) {
-                        return true;   // B3: lo renueva conectarConCentral, fuera del candado
+                        return ResultadoAuth.CADUCADO;   // B3: lo renueva conectarConCentral, fuera del candado
                     } else if (ack.contains("REVOCADA")) {
                         // D7: una WS revocada no vuelve sola; solo con la opción 3
                         claveRevocada(claveAES);
+                    } else if (puedeReintentar && ack.contains("CRED_INVALIDA") && token != null && !token.equals(tokenUsado)) {
+                        return ResultadoAuth.REINTENTAR;   // H5: se renovó mientras tanto; el rechazo es del token viejo
                     } else if (ack.contains("CRED_INVALIDA") || ack.contains("NO_REGISTRADA")) {
                         activa = false;   // no tiene sentido reintentar cada 2,5 s con una credencial que no vale
                         System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack
-                                + ". Revisa la credencial: Baja (2) y Alta (1), y luego Autenticar (3).");
+                                + ". Revisa la credencial: " + textoBajaAlta() + " Luego Autenticar (3).");
                     } else {
                         System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack);
                     }
-                    return false;
+                    return ResultadoAuth.HECHO;
                 }
                 if (!ack.startsWith("<ACK>#")) {
                     System.out.println("[ERROR] Respuesta inesperada de WM_Central a AUTH.");
                     centralConectada = false;
                     cerrarSocketCentral();
-                    return false;
+                    return ResultadoAuth.HECHO;
                 }
                 // La clave nueva sustituye a la anterior y se le pasa al Engine en el acto (KEY#)
                 claveAES = ack.substring("<ACK>#".length()).trim();
@@ -252,6 +296,7 @@ public class WM_WS_M {
 
                 activa = true;   // se marca aquí, con el lock y tras el ACK: no lo puede pisar un REAUTH viejo
                 centralConectada = true;
+                avisoRenovacionPendiente = false;
                 // Nunca se imprime la clave: solo que ha llegado
                 System.out.println("Conexión TLS y autenticación con WM_Central correcta [" + idWS + " - " + ubicacion + "] -> <ACK> (clave AES nueva recibida)");
                 if (centralPerdida) {   // B7: mensaje de restauración
@@ -274,7 +319,7 @@ public class WM_WS_M {
                 cerrarSocketCentral();
                 System.out.println("[ERROR] Imposible conectar con WM_Central (" + ipCentral + ":" + puertoCentral + "). Modo autónomo activo.");
             }
-            return false;
+            return ResultadoAuth.HECHO;
         }
     }
 
@@ -473,7 +518,7 @@ public class WM_WS_M {
                     case "1": altaEnRegistry(); break;
                     case "2": bajaEnRegistry(); break;
                     case "3": autenticar(true); break;
-                    case "4": renovarToken(); break;
+                    case "4": renovarToken(true); break;
                     case "":  break;
                     default:  System.out.println("Opción no válida.");
                 }
@@ -485,7 +530,8 @@ public class WM_WS_M {
     }
 
     private static void mostrarMenu() {
-        System.out.println("\n--- MONITOR " + idWS + " | credencial: " + (token != null ? "sí (" + descripcionCaducidad() + ")" : "no")
+        System.out.println("\n--- MONITOR " + idWS + " | credencial: " + (token != null ? "sí (" + descripcionCaducidad()
+                + (credencialSinGuardar ? ", SIN GUARDAR EN DISCO" : "") + ")" : "no")
                 + " | Central: " + (!centralConectada ? "no conectada" : (claveAES != null ? "conectada (clave AES)" : "clave REVOCADA")) + " ---");
         System.out.println("  1) Alta en Registry   2) Baja en Registry   3) Autenticar / Re-autenticar en Central   4) Renovar token");
     }
@@ -517,10 +563,11 @@ public class WM_WS_M {
             }
             token = nuevo;
             tokenExpira = expiraDe(r.body());
-            guardarCredencial(token, tokenExpira);
-            System.out.println("[REGISTRY] Alta correcta (201). Credencial guardada en " + ficheroCredencial()
-                    + " (" + descripcionCaducidad() + ").");
-            return true;
+            if (guardarCredencialONotificar(token, tokenExpira, "Alta correcta (201)")) {
+                System.out.println("[REGISTRY] Alta correcta (201). Credencial guardada en " + ficheroCredencial()
+                        + " (" + descripcionCaducidad() + ").");
+            }
+            return true;   // el token en memoria vale: se puede autenticar aunque no se haya podido guardar
         }
         if (r.statusCode() == 401) {
             autoAlta = false;   // con una clave de alta mala no tiene sentido reintentar cada 2,5 s
@@ -531,7 +578,9 @@ public class WM_WS_M {
         if (r.statusCode() == 409) {
             autoAlta = false;   // no tiene sentido seguir reintentando
             System.out.println("[REGISTRY] " + idWS + " ya está registrada (409) y aquí no está su credencial. "
-                    + "La baja solo la puede pedir quien tenga su token (Baja (2) desde el Monitor que lo guarda) y luego Alta (1).");
+                    + (apiKeyRegistry != null
+                        ? "Haz Baja (2) (va con la clave REGISTRY_API_KEY) y luego Alta (1)."
+                        : "Para la baja hace falta su token o la clave REGISTRY_API_KEY: define REGISTRY_API_KEY en este Monitor, y luego Baja (2) y Alta (1)."));
             return false;
         }
         System.out.println("[REGISTRY] Alta rechazada (" + r.statusCode() + "): " + r.body());
@@ -540,48 +589,78 @@ public class WM_WS_M {
 
     /**
      * B3: POST /registry/ws/{id}/token con el token actual (aunque haya caducado). El Registry devuelve
-     * uno nuevo con caducidad nueva; el anterior deja de valer. true si se ha renovado y guardado.
+     * uno nuevo con caducidad nueva; el anterior deja de valer.
+     * H2/H4: OK = renovado (en memoria; si no se pudo guardar ya se ha avisado), TRANSITORIO = sin respuesta o 5xx
+     * (se puede reintentar), RECHAZADO = 401/403/404 u otra respuesta que reintentar no arregla.
+     * avisar = false: reintento automático ya avisado; no se repiten los mensajes de fallo pasajero.
      */
-    private static synchronized boolean renovarToken() {
+    private static synchronized Renovacion renovarToken(boolean avisar) {
         if (token == null) {
             System.out.println("[REGISTRY] No hay credencial que renovar: primero da de alta la estación (opción 1).");
-            return false;
+            return Renovacion.RECHAZADO;
         }
         HttpResponse<String> r = peticionRegistry("POST", "/" + idWS + "/token", null, "Authorization", "Bearer " + token);
-        if (r == null) return false;
+        if (r == null) {
+            // H1/H3: la petición pudo llegar y la respuesta perderse: entonces el token guardado ya no vale
+            if (avisar) {
+                System.out.println("[REGISTRY] Renovación sin respuesta: no se sabe si el Registry llegó a renovar el token; "
+                        + "si la autenticación falla, haz Baja (2) y Alta (1).");
+            }
+            return Renovacion.TRANSITORIO;
+        }
 
         if (r.statusCode() == 200) {
             String nuevo = tokenDe(r.body());
             if (nuevo == null) {
-                System.out.println("[REGISTRY] Renovación hecha pero la respuesta no trae token: " + r.body());
-                return false;
+                // El Registry ya ha cambiado el token y no sabemos el nuevo: el guardado no vale
+                System.out.println("[REGISTRY] Renovación hecha pero la respuesta no trae token: " + r.body()
+                        + ". " + textoBajaAlta());
+                return Renovacion.RECHAZADO;
             }
             token = nuevo;
             tokenExpira = expiraDe(r.body());
-            guardarCredencial(token, tokenExpira);
-            System.out.println("[REGISTRY] Token renovado (200) y guardado en " + ficheroCredencial()
-                    + " (" + descripcionCaducidad() + ").");
-            return true;
+            if (guardarCredencialONotificar(token, tokenExpira, "Token renovado (200)")) {
+                System.out.println("[REGISTRY] Token renovado (200) y guardado en " + ficheroCredencial()
+                        + " (" + descripcionCaducidad() + ").");
+            }
+            return Renovacion.OK;
+        }
+        if (r.statusCode() >= 500) {
+            if (avisar) System.out.println("[REGISTRY] Renovación fallida (" + r.statusCode() + ", error del Registry): se puede reintentar.");
+            return Renovacion.TRANSITORIO;
         }
         if (r.statusCode() == 404) {
             System.out.println("[REGISTRY] " + idWS + " no existe en el Registry (404): hay que darla de alta (opción 1).");
         } else if (r.statusCode() == 401 || r.statusCode() == 403) {
             System.out.println("[REGISTRY] Renovación rechazada (" + r.statusCode() + "): el Registry no acepta el token guardado. "
-                    + "Haz Baja (2) y Alta (1) para obtener uno nuevo.");
+                    + textoBajaAlta());
         } else {
             System.out.println("[REGISTRY] Renovación rechazada (" + r.statusCode() + "): " + r.body());
         }
-        return false;
+        return Renovacion.RECHAZADO;
     }
 
-    /** DELETE /registry/ws/{id} con Bearer (B4). Borra la credencial local y corta la conexión con Central. */
+    /** H1/H3: qué hacer cuando el token ya no vale; solo promete la baja si este Monitor puede pedirla. */
+    private static String textoBajaAlta() {
+        return apiKeyRegistry != null
+                ? "Haz Baja (2) y Alta (1) para obtener uno nuevo (la baja va también con la clave REGISTRY_API_KEY)."
+                : "Sin un token válido la baja exige la clave REGISTRY_API_KEY: defínela en este Monitor y haz Baja (2) y Alta (1).";
+    }
+
+    /**
+     * DELETE /registry/ws/{id} con Bearer (B4) y, si la hay, la X-Api-Key de administración: así la baja sale
+     * aunque el token guardado ya no valga (renovación perdida). Borra la credencial local y corta con Central.
+     */
     private static synchronized void bajaEnRegistry() {
-        if (token == null) {
-            // B4: el Registry solo da de baja a quien presenta el token de ESA estación
-            System.out.println("[REGISTRY] Sin credencial local: no se puede pedir la baja (el Registry exige el token de la estación).");
+        if (token == null && apiKeyRegistry == null) {
+            // B4: el Registry solo da de baja con el token de ESA estación o con la clave de administración
+            System.out.println("[REGISTRY] Sin credencial local ni REGISTRY_API_KEY: no se puede pedir la baja "
+                    + "(el Registry exige el token de la estación o la clave de administración).");
             return;
         }
-        HttpResponse<String> r = peticionRegistry("DELETE", "/" + idWS, null, "Authorization", "Bearer " + token);
+        HttpResponse<String> r = peticionRegistry("DELETE", "/" + idWS, null,
+                "Authorization", token != null ? "Bearer " + token : null,
+                "X-Api-Key", apiKeyRegistry);
         if (r == null) return;
 
         if (r.statusCode() == 204 || r.statusCode() == 404) {
@@ -590,6 +669,7 @@ public class WM_WS_M {
             token = null;
             tokenExpira = null;
             claveAES = null;
+            credencialSinGuardar = false;
             borrarCredencial();
             synchronized (lockCentral) {
                 centralConectada = false;
@@ -599,7 +679,9 @@ public class WM_WS_M {
                     ? "[REGISTRY] Baja correcta (204). Credencial borrada y conexión con Central cerrada."
                     : "[REGISTRY] " + idWS + " no estaba registrada (404). Credencial local borrada.");
         } else if (r.statusCode() == 401 || r.statusCode() == 403) {
-            System.out.println("[REGISTRY] Baja rechazada (" + r.statusCode() + "): el Registry no acepta el token guardado de " + idWS + ".");
+            System.out.println("[REGISTRY] Baja rechazada (" + r.statusCode() + "): el Registry no acepta "
+                    + (token != null ? "el token guardado de " + idWS : "la petición sin token")
+                    + (apiKeyRegistry != null ? " ni la clave REGISTRY_API_KEY de este Monitor." : " (y este Monitor no tiene REGISTRY_API_KEY)."));
         } else {
             System.out.println("[REGISTRY] Baja rechazada (" + r.statusCode() + "): " + r.body());
         }
@@ -623,9 +705,9 @@ public class WM_WS_M {
     /**
      * Petición HTTPS al Registry. Devuelve null si no se pudo hacer (y ya ha explicado por qué).
      * El certificado del servidor se comprueba contra nuestro truststore: no se desactiva nada.
-     * B4: cabecera/valor = la autenticación de la petición (X-Api-Key o Authorization: Bearer); valor null = no se manda.
+     * B4: cabeceras = pares nombre, valor con la autenticación (X-Api-Key y/o Authorization: Bearer); valor null = no se manda.
      */
-    private static HttpResponse<String> peticionRegistry(String metodo, String sufijo, String json, String cabecera, String valor) {
+    private static HttpResponse<String> peticionRegistry(String metodo, String sufijo, String json, String... cabeceras) {
         String url = "https://" + ipRegistry + ":" + puertoRegistry + "/registry/ws" + sufijo;
         try {
             if (clienteHttps == null) {
@@ -641,7 +723,9 @@ public class WM_WS_M {
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json; charset=UTF-8")
                     .method(metodo, cuerpo);
-            if (cabecera != null && valor != null) peticion.header(cabecera, valor);
+            for (int i = 0; i + 1 < cabeceras.length; i += 2) {
+                if (cabeceras[i] != null && cabeceras[i + 1] != null) peticion.header(cabeceras[i], cabeceras[i + 1]);
+            }
             HttpResponse<String> r = clienteHttps.send(peticion.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (registryCaido) {   // B7: mensaje de restauración en la primera respuesta tras un fallo
                 registryCaido = false;
@@ -719,21 +803,71 @@ public class WM_WS_M {
         }
     }
 
-    private static void guardarCredencial(String t, Long expira) {
+    /**
+     * H1/H3: guarda la credencial y, si no puede, lo avisa a lo grande y deja al hilo de vigilancia reintentándolo.
+     * Tras un 200/201 el token anterior ya no vale: perder el nuevo al cerrar el Monitor deja la estación sin acceso.
+     */
+    private static boolean guardarCredencialONotificar(String t, Long expira, String que) {
         try {
-            Path f = ficheroCredencial();
-            Files.writeString(f, t, StandardCharsets.UTF_8);
-            try {   // solo el dueño puede leerla (en Windows no hay permisos POSIX: se ignora)
-                Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
-            } catch (UnsupportedOperationException ignored) {}
-            if (expira != null) {
-                Files.writeString(ficheroCaducidad(), String.valueOf(expira), StandardCharsets.UTF_8);
-            } else {
-                Files.deleteIfExists(ficheroCaducidad());
-            }
+            guardarCredencial(t, expira);
+            credencialSinGuardar = false;
+            return true;
         } catch (IOException e) {
-            System.out.println("[" + idWS + "] AVISO: no se pudo guardar la credencial (" + e.getMessage()
-                    + "). Sirve hasta que se cierre el Monitor.");
+            credencialSinGuardar = true;
+            String raya = "!".repeat(100);
+            System.out.println(raya);
+            System.out.println("!!! [" + idWS + "] " + que + " PERO NO SE HA PODIDO GUARDAR LA CREDENCIAL en " + ficheroCredencial());
+            System.out.println("!!! Motivo: " + e);
+            System.out.println("!!! El token nuevo SOLO está en memoria y el que hubiera en disco YA NO VALE.");
+            System.out.println("!!! NO CIERRES este Monitor: se reintenta guardar cada pocos segundos y se avisará al conseguirlo.");
+            System.out.println("!!! Si se cierra antes, haz Baja (2) y Alta (1) (la baja necesitará REGISTRY_API_KEY).");
+            System.out.println(raya);
+            return false;
+        }
+    }
+
+    /** H1/H3: lo llama el hilo de vigilancia mientras haya una credencial sin guardar. */
+    private static synchronized void reintentarGuardarCredencial() {
+        if (!credencialSinGuardar || token == null) return;
+        try {
+            guardarCredencial(token, tokenExpira);
+            credencialSinGuardar = false;
+            System.out.println("[" + idWS + "] Credencial guardada por fin en " + ficheroCredencial() + ".");
+        } catch (IOException ignored) {
+            // sigue sin poder: ya se avisó; se reintenta en la siguiente vuelta
+        }
+    }
+
+    /**
+     * Escritura atómica (H1/H3): fichero temporal en el mismo directorio + move. Un corte a medias deja el
+     * fichero anterior entero, nunca uno vacío o truncado.
+     */
+    private static void guardarCredencial(String t, Long expira) throws IOException {
+        escribirAtomico(ficheroCredencial(), t);
+        if (expira != null) {
+            escribirAtomico(ficheroCaducidad(), String.valueOf(expira));
+        } else {
+            Files.deleteIfExists(ficheroCaducidad());
+        }
+    }
+
+    private static void escribirAtomico(Path destino, String contenido) throws IOException {
+        Path dir = destino.toAbsolutePath().getParent();
+        // mismo directorio: el move es un rename y no cruza sistemas de ficheros
+        Path tmp = Files.createTempFile(dir, destino.getFileName().toString(), ".tmp");
+        try {
+            try {   // solo el dueño puede leerla, antes de escribir el secreto (en Windows no hay permisos POSIX: se ignora)
+                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
+            } catch (UnsupportedOperationException ignored) {}
+            Files.writeString(tmp, contenido, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, destino, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                // sistema de ficheros sin rename atómico: al menos se sustituye de una vez
+                Files.move(tmp, destino, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);   // si el move fue bien ya no existe; si falló, no se deja basura
         }
     }
 

@@ -28,13 +28,15 @@ import java.util.regex.Pattern;
  *   POST   /registry/ws             alta (X-Api-Key; devuelve el token una sola vez y su caducidad)
  *   GET    /registry/ws/{id}        consulta (pública: nunca devuelve secretos)
  *   PUT    /registry/ws/{id}        modificar ubicación / ciudad   (Bearer con el token VIGENTE de esa WS)
- *   DELETE /registry/ws/{id}        baja                           (Bearer de esa WS; vale aunque haya caducado)
+ *   DELETE /registry/ws/{id}        baja                           (Bearer de esa WS, aunque haya caducado, o X-Api-Key de administración)
  *   POST   /registry/ws/{id}/token  renovar el token               (Bearer de esa WS; vale aunque haya caducado)
  *
  * Autenticación de la API (B4, rúbrica: "consumible por quien se autentique correctamente"):
  *   - Alta: cabecera X-Api-Key igual a la variable REGISTRY_API_KEY (la conocen el Registry y los Monitores).
  *     Si la variable no está definida se permite el alta y se avisa al arrancar (modo desarrollo).
  *   - Resto de escrituras: "Authorization: Bearer <token>" de la propia estación. 401 si falta, 403 si no es suyo.
+ *   - La baja admite además X-Api-Key = REGISTRY_API_KEY: es la salida si el Monitor perdió su token
+ *     (p. ej. una renovación cuya respuesta no llegó). Sin ella no podría ni renovar (403) ni darse de alta (409).
  * Tokens con caducidad (B3): cred_expira = ahora + TOKEN_TTL_MIN minutos (1440 por defecto; 0 = no caducan).
  *
  * Uso: java WM_Registry [puerto] [ruta_bd]     (por defecto 8090 y watermanagement.db)
@@ -312,9 +314,13 @@ public class WM_Registry {
      *   401 sin token / 403 el token no es de esta estación (un token caducado SÍ vale para darse de baja)
      *   404 no existe
      *   409 está regando: primero hay que parar el riego
+     * También vale la cabecera X-Api-Key de administración (= REGISTRY_API_KEY): si la renovación se perdió
+     * por el camino, el Monitor ya no tiene un token válido y esta es su única forma de salir (Baja + Alta).
      */
     private static void baja(HttpExchange ex, String id) throws IOException, SQLException {
-        if (!autorizar(ex, id, "DELETE", true)) return;
+        boolean conClave = claveAdminValida(ex, id);
+        if (!conClave && !autorizar(ex, id, "DELETE", true)) return;
+        String como = conClave ? " (baja con clave de administración)" : "";
         synchronized (bd) {
             String estado = null;
             try (PreparedStatement ps = bd.prepareStatement("SELECT estado FROM estaciones WHERE idWS = ?")) {
@@ -328,7 +334,7 @@ public class WM_Registry {
                 }
             }
             if ("REGANDO".equalsIgnoreCase(estado)) {
-                AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id + " rechazada: está regando", AuditLog.DENEGADO);
+                AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id + " rechazada: está regando" + como, AuditLog.DENEGADO);
                 responder(ex, 409, error("La estación " + id + " está regando: para el riego antes de darla de baja"));
                 return;
             }
@@ -337,8 +343,23 @@ public class WM_Registry {
                 ps.executeUpdate();
             }
         }
-        AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id, AuditLog.OK);
+        AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id + como, AuditLog.OK);
         responder(ex, 204, null);
+    }
+
+    /**
+     * true si la petición trae X-Api-Key igual a REGISTRY_API_KEY (comparación en tiempo constante).
+     * Sin clave configurada (modo desarrollo) no hay acceso de administración: se sigue con el Bearer.
+     * Una clave incorrecta se audita solo si no viene Bearer (si viene, decide el Bearer y no se ensucia el log).
+     */
+    private static boolean claveAdminValida(HttpExchange ex, String id) {
+        String recibida = ex.getRequestHeaders().getFirst("X-Api-Key");
+        if (recibida == null || recibida.isBlank() || apiKeyAlta == null) return false;
+        if (CredencialUtil.secretosIguales(recibida.trim(), apiKeyAlta)) return true;
+        if (ex.getRequestHeaders().getFirst("Authorization") == null) {
+            AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.AUTH_FAIL, "DELETE de " + id + " con clave de administración (X-Api-Key) incorrecta", AuditLog.DENEGADO);
+        }
+        return false;
     }
 
     /**
