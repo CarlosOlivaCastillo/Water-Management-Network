@@ -34,6 +34,7 @@ services:
       CIUDAD: ${CIUDAD:-Alicante}
       IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
       REGISTRY_API_KEY: ${REGISTRY_API_KEY:?Define REGISTRY_API_KEY (la misma que en el Cloud)}   # B4: clave de alta
+      TRUSTSTORE_PASS: ${TRUSTSTORE_PASS:-watermanagement}   # la del .env del Cloud (deploy/ec2_desplegar.sh la muestra)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -72,6 +73,7 @@ services:
       CIUDAD: ${CIUDAD:-Alicante}
       IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
       REGISTRY_API_KEY: ${REGISTRY_API_KEY:?Define REGISTRY_API_KEY (la misma que en el Cloud)}   # B4: clave de alta
+      TRUSTSTORE_PASS: ${TRUSTSTORE_PASS:-watermanagement}   # la del .env del Cloud (deploy/ec2_desplegar.sh la muestra)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt

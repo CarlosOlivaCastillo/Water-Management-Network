@@ -239,6 +239,13 @@ public class WM_Central {
                                 continue;
                             }
                             System.out.println("[KAFKA <- " + emisor + " @ " + ipOrigen + "] (descifrado) " + mensaje);
+                            if ("AVISO_CIFRADO".equals(p[0].trim())) {
+                                // B2: el Engine no ha podido descifrar una orden nuestra (clave distinta o mensaje manipulado)
+                                falloCifrado(emisor, CANAL_KAFKA, "la WS no puede descifrar las órdenes de Central");
+                                AuditLog.registrar(emisor, ipOrigen, AuditLog.MSG_NO_DESCIFRABLE,
+                                        "La WS avisa de que no puede descifrar las órdenes de Central", AuditLog.DENEGADO);
+                                continue;
+                            }
                         } else {
                             System.out.println("[KAFKA <- " + emisor + " @ " + ipOrigen + "] " + mensaje);
                         }

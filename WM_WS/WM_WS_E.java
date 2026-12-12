@@ -445,6 +445,10 @@ public class WM_WS_E {
         if (!cifradoRoto) {
             cifradoRoto = true;
             System.out.println(">>> [ERROR] Mensajes ininteligibles con WM_Central: no se pueden descifrar las órdenes (clave incorrecta).");
+            // B2: Central no se entera sola (sin órdenes entendidas no hay riego ni telemetría). Se le avisa con un
+            // mensaje cifrado con NUESTRA clave: si las claves no coinciden, Central no podrá leerlo, y eso mismo
+            // le muestra la incidencia; si coinciden (orden manipulada), lo leerá y registrará el aviso.
+            enviarCifrado("peticiones_riego", "AVISO_CIFRADO#" + idWS, null);
         }
     }
 

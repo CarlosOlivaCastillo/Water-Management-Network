@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Batería de pruebas #12 y #15 (Registry HTTPS + menú del Monitor), #22 (Front), #23 (clima), #19 y #20 (cifrado y revocación),
-# #26-#28 (auditoría), #4, #5, #6 y resiliencia R1.
+# #26-#28 (auditoría), tareas B de la rúbrica (token con caducidad, Registry autenticado, errores visibles,
+# clave cambiada en un extremo, interruptor de API, Kafka caído), #29 (despliegue), #4, #5, #6 y resiliencia R1.
 # Necesita curl, python3 y los certificados (bash certs/generar.sh).
 # Uso (desde la raíz del repo, con el sistema levantado):
 #   docker compose up -d --build broker central registry front ws01_monitor ws01_engine ws02_monitor ws02_engine && docker compose build fo
@@ -21,6 +22,8 @@ kprod() { docker exec -i broker /opt/kafka/bin/kafka-console-producer.sh --boots
 kcons() { docker exec broker /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server broker:29092 --topic "$1" --from-beginning --timeout-ms 6000 --property print.key=true 2>/dev/null | grep $'\t'; }   # solo mensajes (clave<TAB>valor), sin avisos de la herramienta
 logs() { docker compose logs --since "$1" "$2" 2>/dev/null | grep -c -- "$3"; }
 auditoria() { curl -s 'localhost:8081/api/auditoria?limit=1000'; }
+KEY=${REGISTRY_API_KEY:-wm-alta-dev}                                 # clave de alta del Registry (B4)
+tok() { docker exec "$1" cat /cred/cred_$2.txt; }                       # token de una WS: tok ws01_monitor WS_01
 cred() { docker exec "$1" sh -c "test -s /cred/cred_$2.txt && echo si || echo no"; }
 
 echo "== #15 Los monitores (AUTO_ALTA) se dan de alta solos por HTTPS y guardan su credencial"
@@ -48,21 +51,36 @@ check "alta sin autenticar: no conectada" "$(estado WS_02)" DESCONECTADA
 menu ws02_monitor 3; espera_estado WS_02 DISPONIBLE 10
 check "autenticar: conectada" "$(estado WS_02)" DISPONIBLE
 
-echo "== #12 Registry: API REST"
-check "alta duplicada" "$(codigo -X POST $REG -d '{"idWS":"WS_01","ciudad":"Alicante"}')" 409
-check "alta sin ciudad" "$(codigo -X POST $REG -d '{"idWS":"WS_X"}')" 400
-check "ubicación con '#' (separador del protocolo)" "$(codigo -X PUT $REG/WS_01 -d '{"ubicacion":"a#b"}')" 400
-check "alta id no válido" "$(codigo -X POST $REG -d '{"idWS":"WS 1","ciudad":"Alicante"}')" 400
+echo "== #12 Registry: API REST (con la autenticación de B4)"
+T1=$(tok ws01_monitor WS_01)
+check "alta duplicada" "$(codigo -X POST $REG -H "X-Api-Key: $KEY" -d '{"idWS":"WS_01","ciudad":"Alicante"}')" 409
+check "alta sin ciudad" "$(codigo -X POST $REG -H "X-Api-Key: $KEY" -d '{"idWS":"WS_X"}')" 400
+check "ubicación con '#' (separador del protocolo)" "$(codigo -X PUT $REG/WS_01 -H "Authorization: Bearer $T1" -d '{"ubicacion":"a#b"}')" 400
+check "alta id no válido" "$(codigo -X POST $REG -H "X-Api-Key: $KEY" -d '{"idWS":"WS 1","ciudad":"Alicante"}')" 400
 check "GET existente" "$(codigo $REG/WS_01)" 200
-check "GET no enseña el hash" "$(curl -s $REG/WS_01 | grep -c -e cred -e token)" 0
+check "GET no enseña el hash ni el token" "$(curl -s --cacert certs/wm-cert.pem $REG/WS_01 | grep -c -e cred -e token)" 0
 check "GET inexistente" "$(codigo $REG/WS_99)" 404
-check "PUT ubicación" "$(codigo -X PUT $REG/WS_01 -d '{"ubicacion":"Parque Central - Norte"}')" 200
-check "PUT vacío" "$(codigo -X PUT $REG/WS_01 -d '{}')" 400
-check "PUT inexistente" "$(codigo -X PUT $REG/WS_99 -d '{"ciudad":"Elche"}')" 404
+check "PUT ubicación" "$(codigo -X PUT $REG/WS_01 -H "Authorization: Bearer $T1" -d '{"ubicacion":"Parque Central - Norte"}')" 200
+check "PUT vacío" "$(codigo -X PUT $REG/WS_01 -H "Authorization: Bearer $T1" -d '{}')" 400
+check "PUT inexistente" "$(codigo -X PUT $REG/WS_99 -H "Authorization: Bearer $T1" -d '{"ciudad":"Elche"}')" 404
 check "método no permitido" "$(codigo -X PATCH $REG/WS_01)" 405
-check "alta temporal" "$(codigo -X POST $REG -d '{"idWS":"WS_TMP","ciudad":"Alicante"}')" 201
-check "DELETE" "$(codigo -X DELETE $REG/WS_TMP)" 204
-check "DELETE repetido" "$(codigo -X DELETE $REG/WS_TMP)" 404
+B=$(curl -s --cacert certs/wm-cert.pem -X POST $REG -H "X-Api-Key: $KEY" -d '{"idWS":"WS_TMP","ciudad":"Alicante"}')
+check "alta temporal" "$(echo "$B" | grep -c '"token"')" 1
+check "el alta devuelve la caducidad" "$(echo "$B" | grep -c '"expira":[0-9]')" 1
+TT=$(echo "$B" | sed 's/.*"token":"\([^"]*\)".*/\1/')
+check "DELETE" "$(codigo -X DELETE $REG/WS_TMP -H "Authorization: Bearer $TT")" 204
+check "DELETE repetido" "$(codigo -X DELETE $REG/WS_TMP -H "Authorization: Bearer $TT")" 404
+
+echo "== B4 API del Registry autenticada (solo quien se autentica)"
+check "alta sin X-Api-Key" "$(codigo -X POST $REG -d '{"idWS":"WS_Y","ciudad":"Elche"}')" 401
+check "alta con X-Api-Key mala" "$(codigo -X POST $REG -H 'X-Api-Key: mala' -d '{"idWS":"WS_Y","ciudad":"Elche"}')" 401
+check "PUT sin token" "$(codigo -X PUT $REG/WS_01 -d '{"ubicacion":"x"}')" 401
+check "PUT con token de otra WS" "$(codigo -X PUT $REG/WS_01 -H "Authorization: Bearer $(tok ws02_monitor WS_02)" -d '{"ubicacion":"x"}')" 403
+check "DELETE sin token" "$(codigo -X DELETE $REG/WS_01)" 401
+check "DELETE con token de otra WS" "$(codigo -X DELETE $REG/WS_01 -H "Authorization: Bearer $(tok ws02_monitor WS_02)")" 403
+check "WS_01 sigue registrada" "$(codigo $REG/WS_01)" 200
+check "renovar sin token" "$(codigo -X POST $REG/WS_01/token)" 401
+check "auditoría: el Registry registra los intentos fallidos" "$(auditoria | grep -c 'REGISTRY')" 1
 
 echo "== #22 Front en Node: sirve el panel y consume API_Central"
 check "panel" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" 200
@@ -74,7 +92,7 @@ echo "== Estado inicial"; check "WS_01 disponible" "$(estado WS_01)" DISPONIBLE;
 echo "== #4.1 Riego web de 6 s: Central lo inicia y lo para con su temporizador"
 T=$(date -u +%FT%TZ); web "idWS=WS_01&accion=START&duracion=6" riego >/dev/null; sleep 2
 check "WS_01 regando" "$(estado WS_01)" REGANDO
-check "#12 no se puede dar de baja regando" "$(codigo -X DELETE $REG/WS_01)" 409
+check "#12 no se puede dar de baja regando" "$(codigo -X DELETE $REG/WS_01 -H "Authorization: Bearer $(tok ws01_monitor WS_01)")" 409
 sleep 7; check "INICIAR enviado" "$(cuenta $T 'Enviado INICIAR_RIEGO#WS_01#6')" 1
 check "PARAR al acabar" "$(cuenta $T 'Enviado PARAR_RIEGO#WS_01 ')" 1
 check "WS_01 disponible" "$(estado WS_01)" DISPONIBLE
@@ -183,6 +201,14 @@ echo 'WS_02:START_RIEGO#WS_02#CENTRAL#0' | kprod peticiones_riego; sleep 3
 check "Central descarta petición de WS en claro" "$(logs $T central 'en .peticiones_riego. DESCARTADO: llegó en claro')" 1
 check "WS_02 no riega" "$(estado WS_02)" DISPONIBLE
 
+echo "== B1 Mensajes ininteligibles visibles en Central y en el Front"
+check "Central avisa: mensajes ininteligibles de WS_01" "$([ "$(logs $T central 'No se puede comunicar con WS WS_01: mensajes ininteligibles')" -ge 1 ] && echo si)" si
+check "un solo aviso por racha (WS_02)" "$(logs $T central 'No se puede comunicar con WS WS_02: mensajes ininteligibles')" 1
+check "errorCifrado en /api/estaciones" "$(campo WS_02 errorCifrado)" true
+check "evento visible en el panel (/api/logs)" "$([ "$(curl -s localhost:3000/api/logs | grep -o 'mensajes ininteligibles' | wc -l)" -ge 1 ] && echo si)" si
+T2=$(date -u +%FT%TZ); for i in 1 2 3; do echo 'WS_01:TELEMETRIA#WS_01#1#1#1' | kprod telemetria-estaciones; done; sleep 3
+check "antirrebote: 3 mensajes seguidos dan como mucho un aviso" "$([ "$(logs $T2 central 'No se puede comunicar con WS WS_01')" -le 1 ] && echo si)" si
+
 echo "== #20 Revocación de la clave de WS_02 (D7)"
 T=$(date -u +%FT%TZ)
 check "API: revocar" "$(curl -s -X POST localhost:3000/api/estado -d 'idWS=WS_02&accion=REVOCAR' | grep -c '"success":true')" 1
@@ -201,6 +227,7 @@ check "con clave nueva" "$(campo WS_02 tieneClave)" true
 sleep 2; check "el Engine recibe la clave nueva" "$([ "$(logs $T ws02_engine 'Clave AES recibida')" -ge 1 ] && echo si)" si
 web "idWS=WS_02&accion=START&duracion=3" riego >/dev/null; sleep 2; check "riega con la clave nueva" "$(estado WS_02)" REGANDO
 sleep 4; check "y termina" "$(estado WS_02)" DISPONIBLE
+check "el AUTH nuevo limpia errorCifrado" "$(campo WS_02 errorCifrado)" false
 
 echo "== #20 Bloqueo y revocación no se pisan; una WS revocada no vuelve sola"
 T=$(date -u +%FT%TZ)
@@ -221,6 +248,88 @@ web "idWS=WS_02&accion=BLOQUEAR" estado >/dev/null; docker compose restart ws02_
 check "tras reconectar sigue bloqueada (CENTRAL)" "$(campo WS_02 motivo)" CENTRAL
 web "idWS=WS_02&accion=ACTIVAR" estado >/dev/null; espera_estado WS_02 DISPONIBLE 5; check "activar: disponible" "$(estado WS_02)" DISPONIBLE
 
+echo "== B2 Clave cambiada solo en el Engine de WS_01: incidencia en Engine, Central y Front, y recuperación"
+T=$(date -u +%FT%TZ)
+web "idWS=WS_01&accion=START&duracion=2" riego >/dev/null; sleep 4   # orden buena: cierra la racha de #19
+espera_estado WS_01 DISPONIBLE 10
+T=$(date -u +%FT%TZ); menu ws01_engine 4; sleep 1
+check "menú 4 del Engine: clave corrompida" "$(logs $T ws01_engine 'CORROMPIDA solo en el Engine')" 1
+web "idWS=WS_01&accion=START&duracion=4" riego >/dev/null; sleep 6
+check "el Engine no entiende la orden" "$([ "$(logs $T ws01_engine 'no se puede descifrar')" -ge 1 ] && echo si)" si
+check "Engine: aviso de incidencia una sola vez" "$(logs $T ws01_engine 'Mensajes ininteligibles con WM_Central')" 1
+check "con la clave corrupta no abre la válvula" "$(logs $T ws01_engine 'Electroválvula ABIERTA')" 0
+espera_estado WS_01 DISPONIBLE 10
+T=$(date -u +%FT%TZ); menu ws01_engine 5; sleep 1
+check "menú 5 del Engine: clave restaurada" "$(logs $T ws01_engine 'RESTAURADA')" 1
+web "idWS=WS_01&accion=START&duracion=3" riego >/dev/null; sleep 2
+check "Engine: cifrado restablecido" "$(logs $T ws01_engine 'Comunicación cifrada con WM_Central restablecida')" 1
+check "riega otra vez" "$(estado WS_01)" REGANDO
+espera_estado WS_01 DISPONIBLE 10
+T=$(date -u +%FT%TZ); menu ws01_engine 4; web "idWS=WS_01&accion=START&duracion=4" riego >/dev/null; sleep 2
+check "Central y Front: incidencia de cifrado con WS_01" "$([ "$(logs $T central 'No se puede comunicar con WS WS_01: mensajes ininteligibles')" -ge 1 ] && echo si)$(campo WS_01 errorCifrado)" sitrue
+espera_estado WS_01 DISPONIBLE 10
+T=$(date -u +%FT%TZ); menu ws01_monitor 3; sleep 4
+check "un KEY# nuevo sustituye a la clave corrompida" "$(logs $T ws01_engine 'sustituye a la clave corrompida')" 1
+espera_estado WS_01 DISPONIBLE 10; check "WS_01 disponible tras re-autenticar" "$(estado WS_01)" DISPONIBLE
+
+echo "== B11 (R1) Un FO para el riego de otro: el FIN_RIEGO va al dueño"
+T=$(date -u +%FT%TZ)
+echo 'FO_01:START_RIEGO#WS_02#FO_01#30' | kprod peticiones_riego; espera_estado WS_02 REGANDO 15
+echo 'FO_02:STOP_RIEGO#WS_02#FO_02' | kprod peticiones_riego; espera_estado WS_02 DISPONIBLE 15
+check "FIN_RIEGO al dueño (FO_01)" "$([ "$(logs $T central 'FO (FO_01)] Respuesta enviada: FIN_RIEGO#WS_02')" -ge 1 ] && echo si)" si
+check "auditoría: quién pidió la parada" "$([ "$(auditoria | grep -o 'pedida por FO_02' | wc -l)" -ge 1 ] && echo si)" si
+
+echo "== B3 Tokens con caducidad y renovación"
+check "API: WS_01 tiene token" "$(campo WS_01 tieneToken)" true
+check "API: tokenExpira es un instante" "$(campo WS_01 tokenExpira | grep -c '^[0-9]\{13\}$')" 1
+check "/api/estaciones no enseña el token" "$(curl -s localhost:8081/api/estaciones | grep -c -i -e '"token"' -e cred_hash)" 0
+check "el Monitor guarda la caducidad" "$(docker exec ws02_monitor sh -c 'test -s /cred/cred_WS_02_expira.txt && echo si || echo no')" si
+T=$(date -u +%FT%TZ); VIEJO=$(tok ws02_monitor WS_02)
+menu ws02_monitor 4; sleep 3
+check "opción 4 del Monitor: token renovado" "$(logs $T ws02_monitor 'Token renovado (200)')" 1
+check "el token viejo ya no vale en el Registry" "$(codigo -X PUT $REG/WS_02 -H "Authorization: Bearer $VIEJO" -d '{"ubicacion":"x"}')" 403
+check "ni en Central" "$(sock "AUTH#WS_02#$VIEJO")" "<NACK>#CRED_INVALIDA"
+check "WS_02 sigue disponible" "$(estado WS_02)" DISPONIBLE
+check "auditoría: RENOVAR_TOKEN" "$(auditoria | grep -o '"accion":"RENOVAR_TOKEN"' | head -1 | grep -c .)" 1
+# Token caducado: se fuerza la caducidad en la BD (cred_expira en el pasado) y se re-autentica
+docker run --rm -v "$(docker volume ls -q | grep '_bd_central$' | head -1)":/datos eclipse-temurin:17-jdk-alpine sh -c 'apk add -q sqlite >/dev/null 2>&1; sqlite3 /datos/watermanagement.db "UPDATE estaciones SET cred_expira = 1000 WHERE idWS = '"'"'WS_02'"'"'"' >/dev/null 2>&1
+T=$(date -u +%FT%TZ); TOK2=$(tok ws02_monitor WS_02)
+check "AUTH con token caducado" "$(sock "AUTH#WS_02#$TOK2")" "<NACK>#TOKEN_CADUCADO"
+menu ws02_monitor 3; sleep 6
+check "el Monitor lo renueva solo" "$(logs $T ws02_monitor 'Token caducado: renovándolo')" 1
+espera_estado WS_02 DISPONIBLE 15; check "y vuelve a estar disponible" "$(estado WS_02)" DISPONIBLE
+
+echo "== B5 Riegos en curso y token en el panel"
+web "idWS=WS_01&accion=START&duracion=20" riego >/dev/null; sleep 2
+check "riego en /api/riegos (vía Front)" "$(curl -s localhost:3000/api/riegos | grep -c '"idWS":"WS_01"')" 1
+check "tiempo restante calculado por Central" "$(curl -s localhost:3000/api/riegos | grep -o '"restante":[0-9]*' | head -1 | grep -c '"restante":1[0-9]')" 1
+check "el panel tiene la sección de riegos en curso" "$([ "$(curl -s localhost:3000/ | grep -c -i 'riegos en curso')" -ge 1 ] && echo si)" si
+web "idWS=WS_01&accion=STOP" riego >/dev/null; sleep 1
+
+echo "== B1 Estado de OpenWeather (lo informa WM_W por API_Central)"
+T=$(date -u +%FT%TZ)
+check "PUT no disponible" "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '{"disponible":false,"motivo":"prueba"}' localhost:8081/api/clima/estado)" 200
+check "GET lo refleja (vía Front)" "$(curl -s localhost:3000/api/clima/estado | grep -c '"disponible":false')" 1
+check "aviso en Central" "$(logs $T central 'No se puede acceder al clima: conexión con OpenWeather no disponible')" 1
+curl -s -o /dev/null -X PUT -d '{"disponible":false,"motivo":"prueba"}' localhost:8081/api/clima/estado; sleep 1
+check "un PUT repetido no repite el aviso" "$(logs $T central 'CENTRAL\] No se puede acceder al clima')" 1
+check "PUT disponible" "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '{"disponible":true}' localhost:8081/api/clima/estado)" 200
+check "restablecido en Central" "$(logs $T central 'Conexión con OpenWeather restablecida')" 1
+check "PUT sin 'disponible'" "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d '{}' localhost:8081/api/clima/estado)" 400
+check "/api/clima sigue siendo la lista" "$(curl -s localhost:8081/api/clima | cut -c1)" "["
+
+echo "== B6 API_Central se para y el riego sigue (opción 9 de la consola de Central)"
+T=$(date -u +%FT%TZ)
+web "idWS=WS_02&accion=START&duracion=6" riego >/dev/null; sleep 1
+menu wm_central 9; sleep 2
+check "API caída" "$(curl -s -m 3 -o /dev/null -w '%{http_code}' localhost:8081/api/estaciones)" 000
+check "el Front avisa con 502" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/estaciones)" 502
+check "mensaje en Central" "$(logs $T central 'API_Central DETENIDA')" 1
+sleep 7; check "el riego terminó con la API caída (PARAR enviado)" "$([ "$(logs $T central 'Enviado PARAR_RIEGO#WS_02 ')" -ge 1 ] && echo si)" si
+menu wm_central 9; sleep 2
+check "API restablecida" "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/api/estaciones)" 200
+check "mensaje de restablecida" "$(logs $T central 'API_Central restablecida en :8081')" 1
+
 echo "== #6 Reinicio del Monitor: el Engine se reconecta sin rearrancar"
 T=$(date -u +%FT%TZ); docker compose restart ws01_monitor >/dev/null 2>&1; sleep 8
 check "Engine reconectado como WS_01" "$(docker compose logs --since $T ws01_engine | grep -c 'Conectado al Monitor \[WS_01\]')" 1
@@ -235,17 +344,38 @@ echo "== R1 Caída del Monitor"
 docker compose stop ws01_monitor >/dev/null 2>&1; sleep 6; E=$(estado WS_01); echo "  ℹ️  WS_01 con Monitor caído: $E"
 docker compose start ws01_monitor >/dev/null 2>&1; espera_estado WS_01 DISPONIBLE 20; check "WS_01 recuperada" "$(estado WS_01)" DISPONIBLE
 
+echo "== B1/B7 Registry caído y de vuelta (el riego no depende de él)"
+docker compose stop registry >/dev/null 2>&1; T=$(date -u +%FT%TZ); menu ws02_monitor 4; sleep 7
+check "Monitor: WM_Registry no responde" "$(logs $T ws02_monitor 'WM_Registry no responde')" 1
+check "WS_02 sigue disponible sin Registry" "$(estado WS_02)" DISPONIBLE
+web "idWS=WS_02&accion=START&duracion=3" riego >/dev/null; sleep 1; check "y riega sin Registry" "$(estado WS_02)" REGANDO
+docker compose start registry >/dev/null 2>&1; sleep 8; menu ws02_monitor 4; sleep 3
+check "Monitor: Registry disponible de nuevo" "$(logs $T ws02_monitor 'WM_Registry disponible de nuevo')" 1
+espera_estado WS_02 DISPONIBLE 10
+
 echo "== R1 Caída de Central"
+T0=$(date -u +%FT%TZ)
 docker compose stop central >/dev/null 2>&1
 check "#22 el Front sigue en pie" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)" 200
 check "#22 el Front avisa con 502" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/estaciones)" 502
 docker compose start central >/dev/null 2>&1; sleep 15
 check "#22 el Front se recupera solo" "$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/estaciones)" 200
 check "WS_01 reconectada" "$(estado WS_01)" DISPONIBLE; check "WS_02 reconectada" "$(estado WS_02)" DISPONIBLE
+check "Monitor: conexión con Central restablecida" "$([ "$(logs $T0 ws01_monitor 'Conexión con WM_Central restablecida')" -ge 1 ] && echo si)" si
+
+echo "== B7 Kafka caído y restablecido: avisos en Central y en el Engine"
+web "idWS=WS_01&accion=START&duracion=60" riego >/dev/null; sleep 2
+T=$(date -u +%FT%TZ); docker compose stop broker >/dev/null 2>&1; sleep 15
+check "Central: Kafka no disponible" "$(logs $T central 'Kafka no disponible')" 1
+check "Engine: no se puede enviar a Kafka (una vez)" "$(logs $T ws01_engine 'No se puede enviar a Kafka')" 1
+docker compose start broker >/dev/null 2>&1; sleep 25
+check "Central: Kafka restablecido" "$(logs $T central 'Conexión con Kafka restablecida')" 1
+check "Engine: Kafka restablecido" "$([ "$(logs $T ws01_engine 'restablecida')" -ge 1 ] && echo si)" si
+web "idWS=WS_01&accion=STOP" riego >/dev/null; espera_estado WS_01 DISPONIBLE 20
 
 echo "== #26-#28 Auditoría: todo lo anterior queda registrado"
 espera_estado WS_01 DISPONIBLE 20; A=$(auditoria)
-for acc in ALTA_WS BAJA_WS MODIFICAR_WS AUTH_OK AUTH_FAIL RIEGO_INI RIEGO_FIN BLOQUEO ACTIVAR ALERTA_CLIMA FIN_ALERTA REVOCAR MSG_NO_DESCIFRABLE FUGA FIN_FUGA; do
+for acc in RENOVAR_TOKEN ALTA_WS BAJA_WS MODIFICAR_WS AUTH_OK AUTH_FAIL RIEGO_INI RIEGO_FIN BLOQUEO ACTIVAR ALERTA_CLIMA FIN_ALERTA REVOCAR MSG_NO_DESCIFRABLE FUGA FIN_FUGA; do
   check "auditoría: $acc" "$(echo "$A" | grep -o "\"accion\":\"$acc\"" | head -1 | grep -c .)" 1
 done
 check "IP del FO (cabecera Kafka) en RIEGO_INI" "$(echo "$A" | grep -o '"origen_ip":"10.9.9.9","accion":"RIEGO_INI"' | head -1 | grep -c .)" 1
@@ -253,5 +383,14 @@ check "IP real del navegador vía Front" "$(echo "$A" | grep -o '"origen_ip":"[^
 check "actor y resultado en cada fila" "$(echo "$A" | grep -o '"actor":null' | grep -c .)" 0
 check "audit.log: líneas JSON" "$(docker exec wm_central sh -c 'tail -1 /datos/audit.log' | cut -c1-7)" '{"ts":"'
 check "audit.log lo escriben Central y Registry" "$(docker exec wm_central sh -c 'grep -c ALTA_WS /datos/audit.log' | grep -c '^[1-9]')" 1
+
+echo "== #29 Despliegue Cloud: compose, .env y scripts"
+check "compose cloud válido con .env.example" "$(docker compose -f docker-compose.cloud.yml --env-file .env.example config -q >/dev/null 2>&1 && echo si || echo no)" si
+CFG=$(docker compose -f docker-compose.cloud.yml --env-file .env.example config 2>/dev/null)
+check "el registry recibe REGISTRY_API_KEY y KEYSTORE_PASS" "$(echo "$CFG" | sed -n '/^  registry:/,/^  [a-z_]*:$/p' | grep -c -e 'REGISTRY_API_KEY:' -e 'KEYSTORE_PASS:')" 2
+check "Kafka con volumen persistente" "$(echo "$CFG" | grep -c 'target: /bitnami/kafka')" 1
+check ".env ignorado por git" "$(git check-ignore -q .env && echo si || echo no)" si
+check "ec2_desplegar.sh sin errores de sintaxis" "$(bash -n deploy/ec2_desplegar.sh && echo si || echo no)" si
+check "comprobar_cloud.sh contra el sistema local" "$(bash deploy/comprobar_cloud.sh 127.0.0.1 >/dev/null 2>&1; echo $?)" 0
 
 echo; echo "RESULTADO: $OK OK, $KO fallos"

@@ -46,6 +46,8 @@ services:
       context: .
       dockerfile: WM_Central/Dockerfile
     container_name: wm_central
+    stdin_open: true   # consola de Central (docker attach wm_central): revocar, bloquear, opción 9 API on/off...
+    tty: true
     ports:
       - "8080:8080" # Sockets TCP (TLS) para Monitores WM_WS_M
       - "8081:8081" # API_Central (JSON). El panel está en el Front, puerto 3000
