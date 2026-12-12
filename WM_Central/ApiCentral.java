@@ -388,6 +388,10 @@ public class ApiCentral {
                 WM_Central.activarEstacion(idWS);
                 ok = true;
                 msg = "Estación(es) activada(s)";
+            }else if("REVOCAR".equalsIgnoreCase(accion) && idWS != null) {
+                WM_Central.revocarEstacion(idWS);
+                ok = true;
+                msg = "Clave AES revocada para " + idWS;
             }
 
             String respuesta = "{\"success\":" + ok + ",\"message\":\"" + msg + "\"}";

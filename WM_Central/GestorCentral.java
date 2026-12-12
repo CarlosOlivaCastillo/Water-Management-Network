@@ -687,4 +687,30 @@ public final class GestorCentral {
             return "<NACK>#ERROR_INTERNO";
         }
     }
+
+        public synchronized String obtenerClaveAes(String idWS) {
+        String sql = "SELECT clave_aes FROM estaciones WHERE idWS = ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
+            ps.setString(1, idWS);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString("clave_aes") : null;
+            }
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    public synchronized boolean revocarClave(String idWS) {
+        String sql = "UPDATE estaciones SET clave_aes = NULL WHERE idWS = ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
+            ps.setString(1, idWS);
+            if (ps.executeUpdate() == 0){
+                return false;
+            }
+            return cambiarEstado(idWS, "FUERA_DE_SERVICIO", "REVOCADA");
+        } catch (SQLException e) {
+            System.out.println("Error al revocar clave: " + e.getMessage());
+            return false;
+        }
+    }
 }

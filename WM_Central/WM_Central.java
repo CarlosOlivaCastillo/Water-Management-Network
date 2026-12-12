@@ -122,6 +122,13 @@ public class WM_Central {
                         idWS = scanner.nextLine().trim();
                     }
                     activarEstacion(idWS);
+                }else if(cmdBase.equals("8") || cmdBase.equals("REVOCAR")){
+                    String idWS = (tokens.length > 1) ? tokens[1].trim() : "";
+                    if (idWS.isEmpty()) {
+                        System.out.print("ID de estación a revocar (ej. WS_01): ");
+                        idWS = scanner.nextLine().trim();
+                    }
+                    revocarEstacion(idWS);
                 } else if (cmdBase.equals("PARAR") || cmdBase.equals("STOP")) {
                     String idWS = (tokens.length >= 2) ? tokens[1].trim() : "ALL";
                     procesarPeticionFO("STOP_RIEGO#" + idWS + "#CENTRAL");
@@ -653,6 +660,7 @@ public class WM_Central {
         System.out.println("  5 / menu        : Mostrar este menú de ayuda");
         System.out.println("  6 / limpiar     : Limpiar consola");
         System.out.println("  7 / salir       : Detener la Central y salir");
+        System.out.println("  8 / revocar   : Revocar clave AES (pasa a FS por REVOCADA)");
         System.out.println("  🌐 Dashboard Web: http://localhost:8081/");
         System.out.println("---------------------------------------");
     }
@@ -677,6 +685,15 @@ public class WM_Central {
         }
         if (consumidorFO != null) {
             try { consumidorFO.wakeup(); } catch (Exception ignored) {}
+        }
+    }
+
+    public static void revocarEstacion(String idWS) {
+        if (GestorCentral.getInstance().revocarClave(idWS)) {
+            ApiCentral.registrarEvento("Clave AES REVOCADA para " + idWS + " (FUERA_DE_SERVICIO)");
+            System.out.println("[CENTRAL] Clave revocada para " + idWS + ". Requerirá re-autenticación.");
+        } else {
+            System.out.println("[CENTRAL] No se pudo revocar la clave de " + idWS + ".");
         }
     }
 }

@@ -26,6 +26,26 @@ class HiloServidor extends Thread {
                 try {
                     String accion = null;
                     String mensaje = ProtocoloUtil.desempaquetar(tramaRecibida);
+                    if(esMonitor && idWS != null) {
+                        String clave = gestorCentral.obtenerClaveAes(idWS);
+                        if(clave == null) {
+                            escribirSocket(ProtocoloUtil.empaquetar("<NACK>#REAUTH"));
+                            tramaRecibida = leerSocket();
+                            continue;
+                        }
+                        if(!CryptoUtil.esCifrado(mensaje)) {
+                            escribirSocket(ProtocoloUtil.empaquetar("<NACK>#CIFRADO_INVALIDO"));
+                            tramaRecibida = leerSocket();
+                            continue;
+                        }
+                        try {
+                            mensaje = CryptoUtil.descifrar(clave, mensaje);
+                        } catch (Exception e) {
+                            escribirSocket(ProtocoloUtil.empaquetar("<NACK>#REAUTH"));
+                            tramaRecibida = leerSocket();
+                            continue;
+                        }
+                    }
                     if (!mensaje.trim().isEmpty()) {
                         String[] partes = mensaje.split("#");
                         accion = partes[0].trim();

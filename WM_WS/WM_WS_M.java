@@ -27,7 +27,6 @@ public class WM_WS_M {
     private static int puertoCentral;
     private static String idWS;
     private static String ubicacion;
-    // Clave AES de la estación (la dará Central al autenticar en la R2, #19). De momento siempre null.
     private static volatile String claveAES = null;
 
     // --- R2 (#15): alta/baja en WM_Registry por HTTPS y credencial de la estación ---
@@ -38,6 +37,7 @@ public class WM_WS_M {
     private static volatile String token = null;         // credencial; se guarda en cred_<ID>.txt
     private static volatile boolean activa = false;      // true = la estación debe estar conectada a Central
     private static volatile boolean autoAlta = false;    // AUTO_ALTA=1: alta y autenticación sin usar el menú
+    private static volatile boolean necesitaReauth = false;
 
     public static void main(String[] args) {
         if (args.length < 4) {
@@ -80,13 +80,12 @@ public class WM_WS_M {
                         }
                         continue;
                     }
-                    if (!centralConectada) {
+                    if (!centralConectada && !necesitaReauth) {
                         conectarConCentral();
-                    } else {
+                    } else if (centralConectada) {
                         synchronized (lockCentral) {
                             if (salidaCentral != null && entradaCentral != null) {
-                                salidaCentral.writeUTF(ProtocoloUtil.empaquetar("PING#" + idWS));
-                                String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+                                String resp = enviarCifrado("PING#" + idWS);
                                 if (resp == null) {
                                     throw new IOException("Sin respuesta de Central");
                                 }
@@ -137,7 +136,6 @@ public class WM_WS_M {
                 salidaCentral = new DataOutputStream(skCentral.getOutputStream());
                 entradaCentral = new DataInputStream(skCentral.getInputStream());
 
-                // #16 (pendiente): aquí irá AUTH#id#token por SSLSocket y Central devolverá la clave AES.
                 if (token == null) {
                     System.out.println("[ERROR] Sin token de Registry. Da de alta la estación primero.");
                     centralConectada = false;
@@ -156,7 +154,7 @@ public class WM_WS_M {
                     return;
                 }
                 if (ack.startsWith("<ACK>#")) {
-                    claveAES = ack.substring("<ACK>#".length()).trim(); // declara private static volatile String claveAES = null; arriba
+                    claveAES = ack.substring("<ACK>#".length()).trim();
                 }
 
                 centralConectada = true;
@@ -164,8 +162,7 @@ public class WM_WS_M {
 
                 // Si la estación estaba en fuga cuando cayó Central, re-informar del estado de fuga
                 if (enFuga) {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FUGA#" + idWS));
-                    ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+                    enviarCifrado("FUGA#" + idWS);
                 }
             } catch (Exception e) {
                 centralConectada = false;
@@ -235,11 +232,8 @@ public class WM_WS_M {
         synchronized (lockCentral) {
             if (centralConectada && salidaCentral != null) {
                 try {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FUGA#" + idWS));
-                    if (entradaCentral != null) {
-                        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
-                        System.out.println("Avería (fuga) reportada a WM_Central de forma inmediata -> Respuesta: " + resp);
-                    }
+                    String resp = enviarCifrado("FUGA#" + idWS);
+                    System.out.println("Avería (fuga) reportada a WM_Central de forma inmediata -> Respuesta: " + resp);
                 } catch (Exception ex) {
                     centralConectada = false;
                     System.out.println("[ERROR] Imposible conectar con WM_Central al reportar fuga: " + ex.getMessage());
@@ -254,11 +248,8 @@ public class WM_WS_M {
         synchronized (lockCentral) {
             if (centralConectada && salidaCentral != null) {
                 try {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FIN_FUGA#" + idWS));
-                    if (entradaCentral != null) {
-                        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
-                        System.out.println("Contingencia resuelta notificada a WM_Central [" + idWS + "] -> Respuesta: " + resp);
-                    }
+                    String resp = enviarCifrado("FIN_FUGA#" + idWS);
+                    System.out.println("Contingencia resuelta notificada a WM_Central [" + idWS + "] -> Respuesta: " + resp);
                 } catch (Exception ex) {
                     centralConectada = false;
                     System.out.println("[ERROR] Imposible conectar con WM_Central al reportar recuperación: " + ex.getMessage());
@@ -362,6 +353,7 @@ public class WM_WS_M {
             return;
         }
         activa = true;
+        necesitaReauth = false;
         conectarConCentral();
     }
 
@@ -438,5 +430,20 @@ public class WM_WS_M {
 
     private static String escapar(String s) {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static String enviarCifrado(String texto) throws Exception {
+        if (claveAES == null) throw new IllegalStateException("Sin clave AES");
+        String cifrado = CryptoUtil.cifrar(claveAES, texto);
+        salidaCentral.writeUTF(ProtocoloUtil.empaquetar(cifrado));
+        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+        if ("<NACK>#REAUTH".equals(resp.trim())) {
+            System.out.println("\n[SEGURIDAD] Clave AES revocada por Central (<NACK>#REAUTH). Usa el menú para re-autenticar.");
+            claveAES = null;
+            centralConectada = false;
+            necesitaReauth = true;
+            cerrarSocketCentral();
+        }
+        return resp;
     }
 }
