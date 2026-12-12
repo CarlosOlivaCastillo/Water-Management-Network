@@ -282,7 +282,7 @@ public class WM_Central {
         } else {
             try {
                 String plano = CryptoUtil.descifrar(clave, valor);
-                cifradoCorrecto(idWS);
+                cifradoCorrecto(idWS, CANAL_KAFKA);
                 return plano;
             } catch (Exception e) {
                 motivo = "no se puede descifrar con la clave de la WS";
@@ -290,7 +290,7 @@ public class WM_Central {
         }
         System.out.println("[KAFKA] Mensaje de " + idWS + " en '" + topic + "' DESCARTADO: " + motivo);
         auditarNoDescifrable(idWS, ip, "Kafka '" + topic + "': " + motivo);
-        if (ininteligible) falloCifrado(idWS, motivo.equals("llegó en claro") ? "mensaje en claro" : "clave incorrecta");
+        if (ininteligible) falloCifrado(idWS, CANAL_KAFKA, motivo.equals("llegó en claro") ? "mensaje en claro" : "clave incorrecta");
         return null;
     }
 
@@ -301,48 +301,69 @@ public class WM_Central {
 
     private static final long ANTIRREBOTE_AVISO_MS = 10_000;
     private static final long ANTIRREBOTE_AUDIT_MS = 5_000;
-    // idWS -> marca de tiempo del último fallo de la racha. Si está, la WS tiene un error de cifrado sin resolver.
+    // H8: la racha va POR CANAL. Si fuera una sola por WS, el PING correcto del Monitor (socket) borraría el
+    // fallo del Engine (Kafka) y el aviso y la "restablecida" se alternarían sin parar con la clave del Engine rota.
+    static final String CANAL_KAFKA = "kafka";
+    static final String CANAL_SOCKET = "socket";
+    // idWS|canal -> marca de tiempo del último fallo de la racha. Si está, ese canal tiene un error sin resolver.
     private static final ConcurrentHashMap<String, Long> ultimoFalloCifrado = new ConcurrentHashMap<>();
-    // idWS -> {marca de la última fila MSG_NO_DESCIFRABLE, mensajes descartados desde entonces sin auditar}
+    // idWS (o "desconocido") -> {marca de la última fila MSG_NO_DESCIFRABLE, mensajes descartados desde entonces sin auditar}
     private static final ConcurrentHashMap<String, long[]> auditNoDescifrable = new ConcurrentHashMap<>();
 
-    /** Un mensaje de esta WS no se ha podido entender. Solo avisa al empezar la racha (antirrebote ~10 s). */
-    static void falloCifrado(String idWS, String motivo) {
+    private static String claveRacha(String idWS, String canal) {
+        return idWS + "|" + canal;
+    }
+
+    private static String nombreCanal(String canal) {
+        return CANAL_KAFKA.equals(canal) ? "Kafka" : "socket";
+    }
+
+    /** Un mensaje de esta WS por este canal no se ha podido entender. Solo avisa al empezar la racha (antirrebote ~10 s). */
+    static void falloCifrado(String idWS, String canal, String motivo) {
         if (idWS == null) return;
         long ahora = System.currentTimeMillis();
-        Long previo = ultimoFalloCifrado.put(idWS, ahora);
+        Long previo = ultimoFalloCifrado.put(claveRacha(idWS, canal), ahora);
         if (previo == null || ahora - previo > ANTIRREBOTE_AVISO_MS) {
-            String texto = "No se puede comunicar con WS " + idWS + ": mensajes ininteligibles (" + motivo + ")";
+            String texto = "No se puede comunicar con WS " + idWS + ": mensajes ininteligibles (" + motivo + ", por " + nombreCanal(canal) + ")";
             System.out.println("\n[CENTRAL] " + texto);
             ApiCentral.registrarEvento("🔒 " + texto);
         }
     }
 
-    /** Un mensaje de esta WS se ha descifrado bien: si tenía una racha de fallos, se anuncia la recuperación. */
-    static void cifradoCorrecto(String idWS) {
-        if (idWS != null && ultimoFalloCifrado.remove(idWS) != null) {
-            String texto = "Comunicación cifrada con WS " + idWS + " restablecida";
+    /** Mensaje descifrado bien por este canal: solo se limpia (y se anuncia) si ESE canal tenía racha de fallos. */
+    static void cifradoCorrecto(String idWS, String canal) {
+        if (idWS != null && ultimoFalloCifrado.remove(claveRacha(idWS, canal)) != null) {
+            String texto = "Comunicación cifrada con WS " + idWS + " restablecida (" + nombreCanal(canal) + ")";
             System.out.println("\n[CENTRAL] " + texto);
             ApiCentral.registrarEvento("🔓 " + texto);
         }
     }
 
-    /** Tras un AUTH correcto la WS estrena clave: la racha anterior ya no aplica (sin anunciar nada). */
+    /** Tras un AUTH correcto la WS estrena clave: las rachas anteriores (los dos canales) ya no aplican, sin anunciar nada. */
     static void olvidarFalloCifrado(String idWS) {
-        if (idWS != null) ultimoFalloCifrado.remove(idWS);
+        if (idWS == null) return;
+        ultimoFalloCifrado.remove(claveRacha(idWS, CANAL_KAFKA));
+        ultimoFalloCifrado.remove(claveRacha(idWS, CANAL_SOCKET));
+        auditNoDescifrable.remove(idWS);   // H10: el antirrebote de auditoría de la clave vieja tampoco aplica
     }
 
-    /** Para /api/estaciones: true mientras la WS tenga un fallo de cifrado sin recuperar. */
+    /** Para /api/estaciones: true mientras cualquiera de los dos canales tenga un fallo de cifrado sin recuperar. */
     static boolean hayErrorCifrado(String idWS) {
-        return idWS != null && ultimoFalloCifrado.containsKey(idWS);
+        return idWS != null && (ultimoFalloCifrado.containsKey(claveRacha(idWS, CANAL_KAFKA))
+                || ultimoFalloCifrado.containsKey(claveRacha(idWS, CANAL_SOCKET)));
     }
 
     /**
      * MSG_NO_DESCIFRABLE con antirrebote: como mucho una fila por WS cada ~5 s. Los que se callan se cuentan
      * y salen en la descripción de la siguiente fila, para que la auditoría no se llene con un Engine roto.
+     * H10: un idWS que no está en BD (clave Kafka cualquiera) comparte la entrada "desconocido"; si no, el
+     * mapa crecería sin límite con ids inventados.
      */
     static void auditarNoDescifrable(String idWS, String ip, String descripcion) {
-        String clave = (idWS != null) ? idWS : "desconocido";
+        boolean conocido = idWS != null && GestorCentral.getInstance().existeEstacion(idWS);
+        String clave = conocido ? idWS : "desconocido";
+        String actor = conocido ? idWS
+                : (idWS == null ? "desconocido" : "desconocido(" + (idWS.length() > 32 ? idWS.substring(0, 32) : idWS) + ")");
         long ahora = System.currentTimeMillis();
         long callados;
         synchronized (auditNoDescifrable) {
@@ -355,7 +376,7 @@ public class WM_Central {
             e[0] = ahora;
             e[1] = 0;
         }
-        AuditLog.registrar(clave, ip, AuditLog.MSG_NO_DESCIFRABLE,
+        AuditLog.registrar(actor, ip, AuditLog.MSG_NO_DESCIFRABLE,
                 descripcion + (callados > 0 ? " (+" + callados + " descartados antes sin auditar)" : ""), AuditLog.DENEGADO);
     }
 
@@ -399,16 +420,18 @@ public class WM_Central {
             props.put("reconnect.backoff.max.ms", "2000");
             Boolean disponible = null;   // null = aún no se sabe (el arranque ya dice si conectó)
             try {
-                vigiaKafka = org.apache.kafka.clients.admin.AdminClient.create(props);
                 while (ejecutando) {
                     boolean ok;
                     try {
+                        // H11: el AdminClient se crea dentro del bucle. Si create falla (p. ej. ConfigException
+                        // porque el nombre del broker aún no resuelve) se reintenta en 5 s en vez de matar al vigía
+                        if (vigiaKafka == null) vigiaKafka = org.apache.kafka.clients.admin.AdminClient.create(props);
                         vigiaKafka.describeCluster().nodes().get(4, TimeUnit.SECONDS);
                         ok = true;
                     } catch (InterruptedException ie) {
                         break;
                     } catch (Exception e) {
-                        ok = false;
+                        ok = false;   // cuenta como "Kafka no disponible": al volver se anuncia la restablecida
                     }
                     if (disponible == null ? !ok : disponible != ok) {
                         String texto = ok ? "Conexión con Kafka restablecida" : "Kafka no disponible (" + ipKafka + ":" + puertoKafka + ")";
@@ -418,8 +441,6 @@ public class WM_Central {
                     disponible = ok;
                     try { Thread.sleep(5000); } catch (InterruptedException ie) { break; }
                 }
-            } catch (Exception e) {
-                if (ejecutando) System.err.println("[KAFKA] El vigía de Kafka se ha parado: " + e.getMessage());
             } finally {
                 if (vigiaKafka != null) {
                     try { vigiaKafka.close(java.time.Duration.ofSeconds(1)); } catch (Exception ignored) {}
@@ -607,12 +628,13 @@ public class WM_Central {
             }
             // B11 (R1): el FIN_RIEGO es del DUEÑO del riego, aunque la parada la pida otro FO. Quien la pide
             // queda como actor en la auditoría. El dueño se lee antes de procesar el STOP (que lo borra).
-            String duenio = GestorCentral.getInstance().obtenerOperario(idWS);
+            String duenioReal = GestorCentral.getInstance().obtenerOperario(idWS);
+            String duenio = duenioReal;
             if (duenio == null) duenio = (idFOParam != null) ? idFOParam : "DESCONOCIDO";
-            // La cola de órdenes (doc) que avanza es la de quien pidió la parada, como antes
-            String colaQueAvanza = (idFOParam != null) ? idFOParam : duenio;
 
-            cancelarTiempo(idWS);
+            // H9: si había temporizador, su tarea era la que iba a llamar a espera(dueño); al cancelarla hay que
+            // hacerlo aquí o la cola de lotes del dueño se queda atascada para siempre
+            boolean habiaTemporizador = cancelarTiempo(idWS);
             GestorCentral.getInstance().procesarPeticion(mensaje);
             enviarEngine("PARAR_RIEGO#" + idWS, idWS);
             double litrosTotales = volumenActual.getOrDefault(idWS, 0.0);
@@ -632,7 +654,13 @@ public class WM_Central {
                 // WM_FO creería a los 8 s que Central no responde
                 enviarFO(idWS, idFOParam, msgFin);
             }
-            espera(colaQueAvanza);
+            // La cola de quien pidió la parada avanza como antes; la del dueño, si es otro y se le canceló el temporizador
+            if (idFOParam == null) {
+                espera(duenio);
+            } else {
+                espera(idFOParam);
+                if (habiaTemporizador && duenioReal != null && !duenioReal.equals(idFOParam)) espera(duenioReal);
+            }
         } else if (accion.equals("LISTAR") && partes.length >= 2) {
             String idFO = partes[1].trim();
             List<String> estaciones = GestorCentral.getInstance().obtenerEstaciones();
@@ -667,11 +695,13 @@ public class WM_Central {
         tareasTemporizadas.put(idWS, tarea);
     }
 
-    private static void cancelarTiempo(String idWS) {
+    /** Devuelve true si había un temporizador pendiente y se ha cancelado (su espera(idFO) ya no se hará). */
+    private static boolean cancelarTiempo(String idWS) {
         ScheduledFuture<?> tarea = tareasTemporizadas.remove(idWS);
         if (tarea != null && !tarea.isDone()) {
-            tarea.cancel(false);
+            return tarea.cancel(false);
         }
+        return false;
     }
 
     // PUNTO UNCIO DE ORDRE
@@ -725,6 +755,7 @@ public class WM_Central {
             }
             ok = g.revocarClave(idWS);
         }
+        auditNoDescifrable.remove(idWS);   // H10: sin clave ya no hay antirrebote de auditoría que llevar
         AuditLog.registrar(actor, ip, AuditLog.REVOCAR, "Clave AES de " + idWS + " revocada: FUERA DE SERVICIO (REVOCADA)", ok ? AuditLog.OK : AuditLog.ERROR);
         ApiCentral.registrarEvento("🔑 Clave de " + idWS + " REVOCADA: fuera de servicio hasta que se re-autentique");
         System.out.println("[CENTRAL] Clave de " + idWS + " revocada. Tendrá que re-autenticarse desde su Monitor.");

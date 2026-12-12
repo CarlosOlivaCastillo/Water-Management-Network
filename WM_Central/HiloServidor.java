@@ -53,7 +53,7 @@ class HiloServidor extends Thread {
                     System.out.println("Trama corrupta o LRC inválido: " + e.getMessage());
                     // B1: una trama que no pasa el LRC también es un mensaje ininteligible de esa WS
                     WM_Central.auditarNoDescifrable(idWS, ipCliente, "Trama de socket corrupta o con LRC inválido");
-                    if (idWS != null) WM_Central.falloCifrado(idWS, "trama corrupta o LRC inválido");
+                    if (idWS != null) WM_Central.falloCifrado(idWS, WM_Central.CANAL_SOCKET, "trama corrupta o LRC inválido");
                     escribirSocket("<NACK>");
                     tramaRecibida = leerSocket();
                     continue;
@@ -139,7 +139,7 @@ class HiloServidor extends Thread {
         }
         if (!CryptoUtil.esCifrado(mensaje)) {
             WM_Central.auditarNoDescifrable(idWS, ipCliente, "Mensaje en claro después de AUTH (se descarta)");
-            WM_Central.falloCifrado(idWS, "mensaje en claro");
+            WM_Central.falloCifrado(idWS, WM_Central.CANAL_SOCKET, "mensaje en claro");
             escribirSocket("<NACK>");
             return;
         }
@@ -148,11 +148,11 @@ class HiloServidor extends Thread {
             plano = CryptoUtil.descifrar(clave, mensaje);
         } catch (Exception e) {
             WM_Central.auditarNoDescifrable(idWS, ipCliente, "Mensaje de socket que no se puede descifrar con la clave de la WS");
-            WM_Central.falloCifrado(idWS, "clave incorrecta");
+            WM_Central.falloCifrado(idWS, WM_Central.CANAL_SOCKET, "clave incorrecta");
             escribirSocket("<NACK>");
             return;
         }
-        WM_Central.cifradoCorrecto(idWS);   // B1: si venía de una racha de fallos, se anuncia la recuperación
+        WM_Central.cifradoCorrecto(idWS, WM_Central.CANAL_SOCKET);   // B1: si venía de una racha de fallos, se anuncia la recuperación
 
         String[] partes = plano.split("#");
         String accion = partes[0].trim();
