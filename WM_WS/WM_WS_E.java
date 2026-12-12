@@ -5,6 +5,7 @@ import java.util.Properties;
 import java.util.Collections;
 import java.util.Locale;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -28,6 +29,14 @@ public class WM_WS_E {
     private static volatile String claveAES = null;
     private static KafkaProducer<String, String> productor;
     private static volatile String ipEstacion = null;   // cabecera "ip" de todo lo que se envía (#5)
+    // B2 (demo de la rúbrica): clave buena guardada mientras la del Engine está corrompida (opción 4).
+    // null = la clave no está corrompida. Un KEY# nuevo del Monitor la sustituye y el sistema se recupera solo.
+    private static volatile String claveRespaldo = null;
+    // B2: true mientras las órdenes de Central no se pueden descifrar (para avisar solo al cambiar de estado)
+    private static volatile boolean cifradoRoto = false;
+    // B7: estado de Kafka visto por el productor y por el consumidor (los avisos salen solo en el cambio)
+    private static final AtomicBoolean kafkaEnvioOk = new AtomicBoolean(true);
+    private static volatile boolean kafkaRecepcionOk = true;
 
     static {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
@@ -63,6 +72,11 @@ public class WM_WS_E {
         producerProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, ipKafka + ":" + puertoKafka);
         producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
         producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
+        // B7: con el broker caído, send() no debe bloquear el hilo de telemetría 60 s (valor por defecto).
+        // delivery.timeout.ms tiene que ser >= request.timeout.ms + linger.ms (lo exige el cliente).
+        producerProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, "5000");
+        producerProps.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "5000");
+        producerProps.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "10000");
         KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps);
         productor = producer;
 
@@ -115,6 +129,10 @@ public class WM_WS_E {
                         segundosRestantes = -1;
                         guardarVolumenPrevio(idWS);
                         System.out.println(">>> [MENÚ WS] Finalización manual de suministro solicitada desde la estación.");
+                    } else if (entrada.equals("4") || entrada.equalsIgnoreCase("CORROMPER")) {
+                        corromperClave();
+                    } else if (entrada.equals("5") || entrada.equalsIgnoreCase("RESTAURAR")) {
+                        restaurarClave();
                     } else if (entrada.equalsIgnoreCase("MENU") || entrada.equalsIgnoreCase("AYUDA")) {
                         mostrarMenuEstacion(idWS);
                     }
@@ -137,8 +155,31 @@ public class WM_WS_E {
             System.out.println("Engine conectado a Kafka. Escuchando órdenes en 'ordenes-riego'...");
 
             try {
+                long proximaComprobacion = 0;
                 while (true) {
-                    ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
+                    ConsumerRecords<String, String> records;
+                    try {
+                        // B7: poll() no falla con el broker caído (solo devuelve vacío), así que cada 10 s
+                        // se piden los metadatos con un plazo corto para saber si Kafka responde
+                        if (System.currentTimeMillis() >= proximaComprobacion) {
+                            proximaComprobacion = System.currentTimeMillis() + 10000;
+                            consumer.listTopics(Duration.ofSeconds(3));
+                        }
+                        records = consumer.poll(Duration.ofMillis(1000));
+                        if (!kafkaRecepcionOk) {
+                            kafkaRecepcionOk = true;
+                            System.out.println(">>> [KAFKA] Recepción de órdenes desde Kafka restablecida.");
+                        }
+                    } catch (Exception e) {
+                        // B7: un fallo de Kafka no mata el hilo: se avisa una vez y se reintenta
+                        if (kafkaRecepcionOk) {
+                            kafkaRecepcionOk = false;
+                            System.out.println(">>> [ERROR] No se pueden recibir órdenes de Kafka (broker caído o inalcanzable). Reintentando...");
+                        }
+                        proximaComprobacion = 0;
+                        try { Thread.sleep(1000); } catch (InterruptedException ie) { return; }
+                        continue;
+                    }
                     for (ConsumerRecord<String, String> record : records) {
                         // #19: la clave Kafka (en claro) dice para qué WS es; el valor va cifrado con SU clave
                         if (record.key() != null && !record.key().equals(idWS)) continue;
@@ -271,6 +312,11 @@ public class WM_WS_E {
                         boolean primera = (claveAES == null);
                         claveAES = peticion.substring("KEY#".length());
                         System.out.println(">>> [SEGURIDAD] Clave AES recibida del Monitor para [" + idWS + "]: Kafka cifrado activo.");
+                        if (claveRespaldo != null) {
+                            // B2: la clave nueva sustituye a la corrompida y a la de respaldo: se recupera solo
+                            claveRespaldo = null;
+                            System.out.println(">>> [SEGURIDAD] La clave nueva sustituye a la clave corrompida (simulación terminada).");
+                        }
                         if (primera && volumenAcumulado > 0.0 && !regando) {
                             // Volumen pendiente de una caída anterior del Engine: ahora ya se puede mandar cifrado
                             enviarCifrado("telemetria-estaciones", String.format(Locale.US, "TELEMETRIA#%s#0.00#%.2f#%d",
@@ -279,6 +325,7 @@ public class WM_WS_E {
                     } else if (peticion.equals("KEY_REVOKED")) {
                         // #20: Central revocó la clave (sin respuesta). Sin clave no se riega: se cierra la válvula.
                         claveAES = null;
+                        claveRespaldo = null;   // B2: revocada, no hay clave buena que restaurar
                         if (regando) {
                             regando = false;
                             segundosRestantes = -1;
@@ -322,7 +369,15 @@ public class WM_WS_E {
             if (ip != null) {
                 registro.headers().add(RedUtil.CABECERA_IP, ip.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
-            productor.send(registro);
+            try {
+                // B7: el resultado llega por el callback (hilo del productor); se avisa solo al cambiar de estado
+                productor.send(registro, (meta, ex) -> {
+                    if (ex != null) avisarFalloKafka(); else avisarKafkaOk();
+                });
+            } catch (Exception ex) {
+                avisarFalloKafka();
+                return false;
+            }
             return true;
         } catch (Exception e) {
             System.out.println(">>> [SEGURIDAD] Error al cifrar para '" + topic + "': " + e.getMessage());
@@ -343,11 +398,68 @@ public class WM_WS_E {
             return null;
         }
         try {
-            return CryptoUtil.descifrar(clave, valor);
+            String texto = CryptoUtil.descifrar(clave, valor);
+            if (cifradoRoto) {
+                // B2: primer mensaje bueno tras una racha de fallos (claves iguales otra vez)
+                cifradoRoto = false;
+                System.out.println(">>> [SEGURIDAD] Comunicación cifrada con WM_Central restablecida.");
+            }
+            return texto;
         } catch (Exception e) {
             System.out.println(">>> [SEGURIDAD] Mensaje rechazado: no se puede descifrar con la clave de [" + idWS + "] (otra clave o manipulado).");
+            if (!cifradoRoto) {
+                // B2: incidencia visible solo al primer mensaje de la racha, no en cada uno
+                cifradoRoto = true;
+                System.out.println(">>> [ERROR] Mensajes ininteligibles con WM_Central: no se pueden descifrar las órdenes (clave incorrecta).");
+            }
             return null;
         }
+    }
+
+    /** B7: primer envío fallido a Kafka (broker caído o inalcanzable). Solo se avisa en el cambio. */
+    private static void avisarFalloKafka() {
+        if (kafkaEnvioOk.compareAndSet(true, false)) {
+            System.out.println(">>> [ERROR] No se puede enviar a Kafka (broker caído o inalcanzable).");
+        }
+    }
+
+    /** B7: primer envío correcto tras un fallo. */
+    private static void avisarKafkaOk() {
+        if (kafkaEnvioOk.compareAndSet(false, true)) {
+            System.out.println(">>> [KAFKA] Conexión con Kafka restablecida.");
+        }
+    }
+
+    /** B2: cambia la clave SOLO en el Engine (Central sigue con la buena) para demostrar la incidencia. */
+    private static void corromperClave() {
+        if (claveAES == null) {
+            System.out.println(">>> [DEMO CLAVE] [" + idWS + "] no tiene clave AES (sin autenticar o revocada): no hay nada que corromper.");
+            return;
+        }
+        if (claveRespaldo != null) {
+            System.out.println(">>> [DEMO CLAVE] La clave ya está corrompida. Usa '5' para restaurarla.");
+            return;
+        }
+        try {
+            String aleatoria = CryptoUtil.generarClave();   // clave AES válida pero distinta de la de Central
+            claveRespaldo = claveAES;
+            claveAES = aleatoria;
+            System.out.println(">>> [DEMO CLAVE] Clave AES de [" + idWS + "] CORROMPIDA solo en el Engine: Central no entenderá lo que se le envíe ni el Engine sus órdenes.");
+        } catch (Exception e) {
+            System.out.println(">>> [DEMO CLAVE] No se pudo generar la clave aleatoria: " + e.getMessage());
+        }
+    }
+
+    /** B2: vuelve a la clave buena; el siguiente mensaje que se descifre avisa de la recuperación. */
+    private static void restaurarClave() {
+        String buena = claveRespaldo;
+        if (buena == null) {
+            System.out.println(">>> [DEMO CLAVE] La clave no está corrompida: no hay nada que restaurar.");
+            return;
+        }
+        claveAES = buena;
+        claveRespaldo = null;
+        System.out.println(">>> [DEMO CLAVE] Clave AES de [" + idWS + "] RESTAURADA: vuelve a coincidir con la de Central.");
     }
 
     private static void guardarVolumenPrevio(String idWS) {
@@ -377,6 +489,8 @@ public class WM_WS_E {
         System.out.println("  [ENTER] o '1' : Alternar Simulación de Fuga (KO) / Resolver Avería (OK)");
         System.out.println("  '2' o 'RIEGO' : Iniciar riego manual desde la propia estación");
         System.out.println("  '3' o 'PARAR' : Finalizar suministro de riego desde la estación");
+        System.out.println("  '4'           : Simular clave corrupta (cambia la clave AES solo en el Engine)");
+        System.out.println("  '5'           : Restaurar clave (vuelve a la clave buena)");
         System.out.println("------------------------------------------------------------");
     }
 }
