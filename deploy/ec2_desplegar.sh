@@ -52,6 +52,27 @@ fi
 
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
 
+# Dueño real de los ficheros: con "sudo ./deploy/..." es SUDO_USER, no root. Si .env, certs/ o datos/
+# se quedan de root, la siguiente ejecución sin sudo (p. ej. --solo-ip) no puede ni leer el .env.
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  DUENO_UID="$(id -u "$SUDO_USER")"; DUENO_GID="$(id -g "$SUDO_USER")"
+else
+  DUENO_UID="$(id -u)"; DUENO_GID="$(id -g)"
+fi
+
+# Deja .env, certs/ y datos/ con el dueño real (solo lo que no lo tenga ya)
+reclamar_ficheros() {
+  local f
+  for f in "$ENV_FILE" certs datos; do
+    [ -e "$f" ] || continue
+    if [ -n "$(find "$f" \( ! -uid "$DUENO_UID" -o ! -gid "$DUENO_GID" \) -print -quit 2>/dev/null)" ]; then
+      $SUDO chown -R "$DUENO_UID:$DUENO_GID" "$f" || aviso "No pude cambiar el dueño de $f a $DUENO_UID:$DUENO_GID"
+    fi
+  done
+}
+# Con sudo, al salir (bien o mal): sed -i y keytool habrán creado ficheros de root
+if [ "$(id -u)" -eq 0 ] && [ "$DUENO_UID" -ne 0 ]; then trap reclamar_ficheros EXIT; fi
+
 # ---------------------------------------------------------------- (a) Docker, compose v2 y git
 instalar_paquetes() {
   local falta=()
@@ -129,7 +150,12 @@ detectar_ip() {
 }
 
 # ---------------------------------------------------------------- (d) .env
-leer_var() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
+leer_var() {
+  [ -f "$ENV_FILE" ] || return 0
+  # Antes un "Permission denied" se tragaba y la variable salía vacía (claves "nuevas", IP perdida...)
+  [ -r "$ENV_FILE" ] || morir "No puedo leer $ENV_FILE (dueño: $(stat -c %U "$ENV_FILE" 2>/dev/null)). Prueba: sudo chown $(id -un) $ENV_FILE"
+  grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true
+}
 
 poner_var() {   # sustituye la línea si existe; si no, la añade
   local clave="$1" valor="$2"
@@ -198,9 +224,13 @@ generar_certificados() {
   fi
 
   info "Generando certificados para $IP ($motivo) con keytool de $IMAGEN_JAVA"
+  # Marcador ANTES de tocar nada: si esto o el "up" fallan, la siguiente ejecución recrea igualmente
+  # Central y Registry (si no, seguirían con el keystore viejo montado aunque la IP ya no "cambie")
+  poner_var CERTS_PENDIENTES 1
   # Ficheros de root de un despliegue anterior: el contenedor corre con nuestro usuario y no podría borrarlos
   $SUDO rm -f certs/wm-keystore.p12 certs/wm-truststore.p12 certs/wm-cert.pem
-  $DOCKER run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  # Con el uid del dueño real: con sudo, $(id -u) es 0 y los certificados quedarían de root
+  $DOCKER run --rm --user "$DUENO_UID:$DUENO_GID" -e HOME=/tmp \
     -e KEYSTORE_PASS="$KEYSTORE_PASS" -e TRUSTSTORE_PASS="$TRUSTSTORE_PASS" \
     -v "$RAIZ/certs:/certs" "$IMAGEN_JAVA" bash /certs/generar.sh "$IP" \
     || morir "No se pudieron generar los certificados"
@@ -213,10 +243,14 @@ generar_certificados() {
 # ---------------------------------------------------------------- (f) levantar
 levantar() {
   mkdir -p datos
+  # Despliegue anterior cortado tras regenerar: los PCs aún no tienen ese truststore (lo avisa el resumen)
+  if [ "$(leer_var CERTS_PENDIENTES)" = "1" ]; then CERTS_NUEVOS=1; fi
   if [ "$CERTS_NUEVOS" -eq 1 ] || [ "$SOLO_IP" -eq 1 ]; then
     # Los contenedores tienen montado el keystore viejo (otro inodo) y Kafka anuncia la IP vieja: hay que recrearlos
     info "Levantando y recreando los contenedores (certificados o IP nuevos)"
     compose up -d --build --force-recreate
+    # Solo aquí, con el up terminado bien (set -e corta antes si falla), se quita el marcador
+    poner_var CERTS_PENDIENTES 0
   else
     info "Levantando los contenedores (docker compose up -d --build)"
     compose up -d --build
@@ -229,9 +263,11 @@ http_code() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" || true; }
 puerto_abierto() { timeout 3 bash -c "</dev/tcp/$1/$2" >/dev/null 2>&1; }
 
 esperar() {   # esperar <descripción> <segundos> <comando...>
-  local desc="$1" seg="$2"; shift 2
-  for _ in $(seq 1 "$seg"); do
+  # Por tiempo y no por intentos: la comprobación de Kafka tarda varios segundos en cada intento
+  local desc="$1" fin=$((SECONDS + $2)); shift 2
+  while :; do
     if "$@"; then ok "$desc"; return 0; fi
+    [ "$SECONDS" -lt "$fin" ] || break
     sleep 1
   done
   fallo "$desc"; ERRORES=$((ERRORES+1)); return 1
@@ -241,12 +277,19 @@ servicio_en_marcha() { compose ps --status running --services 2>/dev/null | grep
 front_ok()    { [ "$(http_code http://localhost:3000/)" = "200" ]; }
 api_ok()      { [ "$(http_code http://localhost:8081/api/estaciones)" = "200" ]; }
 registry_ok() { local c; c=$(http_code --cacert certs/wm-cert.pem https://localhost:8090/registry/ws/WS_COMPROBACION); [ "$c" != "000" ]; }
-kafka_ok()    { puerto_abierto 127.0.0.1 9092; }
+# El puerto 9092 no basta: docker-proxy lo acepta en cuanto existe el contenedor, aunque Kafka no haya
+# arrancado. Se pide la lista de topics desde dentro del broker por el listener interno (29092), que
+# anuncia broker:29092; el de 9092 anuncia la IP pública y desde dentro de la instancia puede no llegar.
+kafka_ok()    {
+  timeout 30 $DOCKER compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" exec -T broker \
+    /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null 2>&1
+}
 
 comprobar() {
   info "Comprobando (Kafka y las JVM tardan un poco en arrancar)"
   for s in $SERVICIOS; do esperar "contenedor $s en marcha" 30 servicio_en_marcha "$s" || true; done
-  esperar "Kafka escucha en :9092" 90 kafka_ok || true
+  esperar "Kafka responde (kafka-topics --list dentro del broker)" 120 kafka_ok || true
+  esperar "Kafka acepta conexiones en :9092" 10 puerto_abierto 127.0.0.1 9092 || true
   esperar "API_Central responde en :8081/api/estaciones" 90 api_ok || true
   esperar "Front responde en :3000" 60 front_ok || true
   esperar "Registry responde por HTTPS en :8090 con certs/wm-cert.pem" 60 registry_ok || true
@@ -317,6 +360,9 @@ else
   [ -n "$IP" ] || morir "No pude averiguar la IP pública. Pásala como argumento: $0 <IP>"
   ok "IP detectada: $IP"
 fi
+# .env/certs de root de una ejecución anterior con sudo: recuperarlos antes de leer el .env
+# (y, con sudo, que keytool, que corre con el uid real, pueda escribir en certs/)
+reclamar_ficheros
 IP_ANTERIOR="$(leer_var IP_PUBLICA_CLOUD)"
 if [ -n "$IP_ANTERIOR" ] && [ "$IP_ANTERIOR" != "$IP" ]; then
   aviso "La IP ha cambiado ($IP_ANTERIOR -> $IP): se regeneran certificados y se recrean los contenedores"
