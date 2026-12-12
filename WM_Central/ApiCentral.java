@@ -12,7 +12,9 @@ import java.util.concurrent.Executors;
 
 public class ApiCentral {
 
-    private static HttpServer servidorHttp;
+    private static volatile HttpServer servidorHttp;
+    private static java.util.concurrent.ExecutorService ejecutorHttp;
+    private static volatile int puertoHttp = 8081;   // se guarda para poder volver a arrancarla (opción 9, B6)
     private static final Map<String, DatosTelemetria> mapaTelemetria = new ConcurrentHashMap<>();
     private static final List<String> logsEventos = Collections.synchronizedList(new ArrayList<>());
 
@@ -45,10 +47,15 @@ public class ApiCentral {
     }
 
     // La web no habla con Kafka: las órdenes salen solo de WM_Central (#4)
-    public static void iniciar(int puertoHttp) {
+    // B6: reentrante. Cada arranque crea un HttpServer nuevo (uno parado no se puede volver a arrancar).
+    public static synchronized boolean iniciar(int puerto) {
+        if (servidorHttp != null) return true;   // ya está en marcha
+        puertoHttp = puerto;
         try {
-            servidorHttp = HttpServer.create(new InetSocketAddress(puertoHttp), 0);
-            servidorHttp.setExecutor(Executors.newCachedThreadPool());
+            HttpServer nuevo = HttpServer.create(new InetSocketAddress(puertoHttp), 0);
+            ejecutorHttp = Executors.newCachedThreadPool();
+            nuevo.setExecutor(ejecutorHttp);
+            servidorHttp = nuevo;
 
             // Rutas de la API y Dashboard
             // servidorHttp.createContext("/", new DashboardHandler());
@@ -64,18 +71,96 @@ public class ApiCentral {
             servidorHttp.createContext("/api/riegos", new RiegosApiHandler());
             servidorHttp.createContext("/api/auditoria", new AuditoriaApiHandler());
             servidorHttp.createContext("/api/clima", new ClimaApiHandler());
+            // HttpServer elige el prefijo más largo: /api/clima/estado no cae en el handler de /api/clima
+            servidorHttp.createContext("/api/clima/estado", new EstadoClimaApiHandler());
 
             servidorHttp.start();
             System.out.println("[WEB DASHBOARD] Servidor Web activo en: http://localhost:" + puertoHttp + "/");
             registrarEvento("Servidor Web Dashboard iniciado en puerto " + puertoHttp);
+            return true;
         } catch (IOException e) {
             System.err.println("[WEB DASHBOARD] No se pudo iniciar el servidor web en el puerto " + puertoHttp + ": " + e.getMessage());
+            servidorHttp = null;
+            if (ejecutorHttp != null) ejecutorHttp.shutdownNow();
+            ejecutorHttp = null;
+            return false;
         }
     }
 
-    public static void detener() {
+    public static synchronized void detener() {
         if (servidorHttp != null) {
             servidorHttp.stop(1);
+            servidorHttp = null;
+        }
+        if (ejecutorHttp != null) {
+            ejecutorHttp.shutdown();
+            ejecutorHttp = null;
+        }
+    }
+
+    public static boolean estaActiva() {
+        return servidorHttp != null;
+    }
+
+    public static int puerto() {
+        return puertoHttp;
+    }
+
+    // ---------------------------------------------------------------- Estado de OpenWeather (B1, B7)
+    // WM_W (módulo de Nael) informa con PUT /api/clima/estado de si llega a OpenWeather. Se guarda en memoria:
+    // si Central se reinicia, vuelve a "desconocido" hasta el siguiente aviso de WM_W.
+    private static Boolean climaDisponible = null;   // null = WM_W aún no ha dicho nada
+    private static String climaMotivo = "";
+    private static Long climaTs = null;
+
+    /** Aplica un aviso de WM_W y anuncia solo los cambios (caída o vuelta). */
+    static synchronized void actualizarEstadoClima(boolean disponible, String motivo, String ip) {
+        Boolean antes = climaDisponible;
+        climaDisponible = disponible;
+        climaMotivo = (motivo == null) ? "" : motivo;
+        climaTs = System.currentTimeMillis();
+        String detalle = climaMotivo.isEmpty() ? "" : " (" + climaMotivo + ")";
+        if (!disponible && !Boolean.FALSE.equals(antes)) {
+            System.out.println("\n[CENTRAL] No se puede acceder al clima: conexión con OpenWeather no disponible" + detalle);
+            registrarEvento("🌐 No se puede acceder al clima: conexión con OpenWeather no disponible" + detalle);
+            AuditLog.registrar("WM_W", ip, AuditLog.ERROR, "OpenWeather no disponible" + detalle, AuditLog.ERROR);
+        } else if (disponible && Boolean.FALSE.equals(antes)) {
+            System.out.println("\n[CENTRAL] Conexión con OpenWeather restablecida");
+            registrarEvento("🌐 Conexión con OpenWeather restablecida");
+        }
+    }
+
+    static synchronized String estadoClimaJson() {
+        return "{\"disponible\":" + climaDisponible + ",\"motivo\":\"" + escaparJson(climaMotivo) + "\",\"ts\":" + climaTs + "}";
+    }
+
+    /**
+     *   PUT /api/clima/estado  {"disponible":true|false,"motivo":"..."}  -> 200 con el estado guardado (400 si falta "disponible")
+     *   GET /api/clima/estado  -> {"disponible":bool|null,"motivo":"...","ts":epoch_ms|null}
+     */
+    private static class EstadoClimaApiHandler implements HttpHandler {
+        @Override
+        public void handle(HttpExchange exchange) throws IOException {
+            if (manejarCors(exchange)) return;
+            String metodo = exchange.getRequestMethod().toUpperCase();
+            if (metodo.equals("GET")) {
+                responderJson(exchange, 200, estadoClimaJson());
+                return;
+            }
+            if (!metodo.equals("PUT")) {
+                responderJson(exchange, 405, "{\"error\":\"Usa GET o PUT sobre /api/clima/estado\"}");
+                return;
+            }
+            String cuerpo = new String(exchange.getRequestBody().readNBytes(4096), StandardCharsets.UTF_8);
+            java.util.regex.Matcher d = java.util.regex.Pattern.compile("\"disponible\"\\s*:\\s*(true|false)").matcher(cuerpo);
+            if (!d.find()) {
+                responderJson(exchange, 400, "{\"error\":\"Falta \\\"disponible\\\": true o false\"}");
+                return;
+            }
+            // El motivo solo se usa para mostrarlo: sin comillas, barras ni saltos de línea, y corto
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"motivo\"\\s*:\\s*\"([^\"\\\\\\r\\n]{0,120})\"").matcher(cuerpo);
+            actualizarEstadoClima(Boolean.parseBoolean(d.group(1)), m.find() ? m.group(1).trim() : "", ipCliente(exchange));
+            responderJson(exchange, 200, estadoClimaJson());
         }
     }
 
@@ -121,8 +206,11 @@ public class ApiCentral {
             StringBuilder json = new StringBuilder("[");
 
             for (int i = 0; i < filas.size(); i++) {
-                String[] f = filas.get(i);   // idWS, estado, ubicacion, idFO, ciudad, motivo, alerta, pendiente, tieneClave
+                String[] f = filas.get(i);   // idWS, estado, ubicacion, idFO, ciudad, motivo, alerta, pendiente, tieneClave, tieneToken, credExpira
                 String id = f[0];
+                // f[9] y f[10] los añade GestorCentral con la caducidad de tokens (B3). Si aún no vienen: false / null.
+                boolean tieneToken = f.length > 9 && "1".equals(f[9]);
+                String tokenExpira = (f.length > 10 && f[10] != null && f[10].trim().matches("\\d{1,15}")) ? f[10].trim() : "null";
                 DatosTelemetria telem = mapaTelemetria.get(id);
                 double caudal = telem != null ? telem.caudal : 0.0;
                 double volumen = telem != null ? telem.volumenAcumulado : 0.0;
@@ -137,6 +225,9 @@ public class ApiCentral {
                     .append("\"alertaClima\":").append("1".equals(f[6])).append(",")
                     .append("\"pendienteParada\":").append("1".equals(f[7])).append(",")
                     .append("\"tieneClave\":").append("1".equals(f[8])).append(",")
+                    .append("\"tieneToken\":").append(tieneToken).append(",")   // nunca el token, solo si lo hay
+                    .append("\"tokenExpira\":").append(tokenExpira).append(",")
+                    .append("\"errorCifrado\":").append(WM_Central.hayErrorCifrado(id)).append(",")   // B1
                     .append("\"caudal\":").append(String.format(Locale.US, "%.2f", caudal)).append(",")
                     .append("\"caudalLMin\":").append(String.format(Locale.US, "%.2f", caudal * 60)).append(",")
                     .append("\"volumen\":").append(String.format(Locale.US, "%.2f", volumen))
@@ -264,7 +355,7 @@ public class ApiCentral {
             StringBuilder json = new StringBuilder("[");
             synchronized (logsEventos) {
                 for (int i = 0; i < logsEventos.size(); i++) {
-                    json.append("\"").append(logsEventos.get(i).replace("\"", "\\\"")).append("\"");
+                    json.append("\"").append(escaparJson(logsEventos.get(i))).append("\"");
                     if (i < logsEventos.size() - 1) json.append(",");
                 }
             }
@@ -528,6 +619,11 @@ public class ApiCentral {
                 return;
             }
             List<Map<String, Object>> lista = GestorCentral.getInstance().obtenerRiegosActivos();
+            // "restante": segundos que faltan según el temporizador de Central (-1 = indefinido). Se calcula
+            // aquí y no en el navegador porque "inicio" es la hora local del contenedor de Central.
+            for (Map<String, Object> r : lista) {
+                r.put("restante", WM_Central.segundosRestantes(String.valueOf(r.get("idWS"))));
+            }
             responderJson(exchange, 200, serializarListaMapas(lista));
         }
     }
@@ -567,9 +663,9 @@ public class ApiCentral {
                 String[] f = filas.get(i);
                 if (i > 0) sb.append(",");
                 sb.append("{")
-                .append("\"idWS\":\"").append(f[0]).append("\",")
-                .append("\"estado\":\"").append(f[1]).append("\",")
-                .append("\"ciudad\":\"").append(f[4] != null ? f[4] : "").append("\",")
+                .append("\"idWS\":\"").append(escaparJson(f[0])).append("\",")
+                .append("\"estado\":\"").append(escaparJson(f[1])).append("\",")
+                .append("\"ciudad\":\"").append(escaparJson(f[4])).append("\",")
                 .append("\"alerta_clima\":").append("1".equals(f[6]))
                 .append("}");
             }

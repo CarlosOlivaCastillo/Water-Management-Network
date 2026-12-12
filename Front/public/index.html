@@ -14,6 +14,18 @@
         .animate-fuga { animation: pulse-fast 0.8s infinite; }
         .animate-regando-card { animation: blink-green 1.2s infinite ease-in-out; }
         .pipe-flow { animation: flow-pipe 0.8s linear infinite; stroke-dasharray: 8 4; }
+        .tabla-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+        .tabla-scroll table { min-width: 520px; }
+        /* Móvil: una columna, márgenes de 16 px y nada que obligue a hacer scroll horizontal en la página */
+        @media (max-width: 640px) {
+            header { padding: 12px 16px !important; position: static !important; }
+            header button { flex: 1 1 45%; }
+            main { padding: 16px !important; }
+            #grid-estaciones { grid-template-columns: 1fr !important; }
+            #mapa-red { height: 14rem !important; }
+            #aviso { left: 16px; right: 16px; bottom: 16px; max-width: none; }
+            .tabla-scroll table { font-size: 11px; }
+        }
     </style>
 </head>
 <body class="bg-slate-950 text-slate-100 font-sans min-h-screen">
@@ -74,6 +86,12 @@
             <div id="lista-incidencias" class="space-y-1.5 text-xs"></div>
         </div>
 
+        <!-- Riegos en curso (GET /api/riegos) -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+            <h2 class="text-sm font-bold text-slate-300 mb-3"><i class="fa-solid fa-faucet-drip text-emerald-400 mr-2"></i>Riegos en curso</h2>
+            <div id="tabla-riegos" class="text-xs tabla-scroll"></div>
+        </div>
+
         <!-- Mapa -->
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6">
             <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 mb-4">
@@ -86,7 +104,7 @@
                     <span class="flex items-center space-x-1.5 text-slate-400"><span class="w-2.5 h-2.5 rounded-full bg-slate-600"></span><span>Desconectada</span></span>
                 </div>
             </div>
-            <div class="relative w-full h-80 bg-slate-950 rounded-xl overflow-hidden border border-slate-800/80">
+            <div id="mapa-red" class="relative w-full h-80 bg-slate-950 rounded-xl overflow-hidden border border-slate-800/80">
                 <svg class="absolute inset-0 w-full h-full" viewBox="0 0 1000 500" preserveAspectRatio="none">
                     <g id="tubos"></g>
                 </svg>
@@ -126,7 +144,7 @@
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
                 <h3 class="text-sm font-bold text-slate-300 mb-3"><i class="fa-solid fa-clipboard-list text-violet-400 mr-2"></i>Auditoría</h3>
-                <div id="tabla-auditoria" class="text-xs max-h-64 overflow-y-auto"></div>
+                <div id="tabla-auditoria" class="text-xs max-h-64 overflow-y-auto tabla-scroll"></div>
             </div>
             <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
                 <h3 class="text-sm font-bold text-slate-300 mb-3"><i class="fa-solid fa-terminal text-emerald-400 mr-2"></i>Eventos de Central</h3>
@@ -144,7 +162,9 @@
             estaciones: '/api/estaciones',
             logs:       '/api/logs',
             operarios:  '/api/operarios',
-            clima:      '/api/clima',
+            clima:      '/api/clima',        // por WS: idWS, estado, ciudad, alerta_clima (lo alimenta WM_W)
+            climaEstado:'/api/clima/estado', // {disponible, motivo, ts}: si WM_W llega a OpenWeather
+            riegos:     '/api/riegos',       // riegos en curso: id, idWS, idFO, inicio, duracion, restante
             auditoria:  '/api/auditoria?limit=40',
             riego:      '/api/riego',        // POST idWS=..&accion=START|STOP&duracion=..
             estado:     '/api/estado',       // POST idWS=..&accion=BLOQUEAR|ACTIVAR|REVOCAR
@@ -154,9 +174,7 @@
 
         let chart = null;
         let ultimasEstaciones = [];
-        // Qué partes de la API responden. null = aún no se sabe; false = Central todavía no la tiene.
-        const disponible = { operarios: null, clima: null, auditoria: null };
-        let ciclo = 0;
+        let ultimoEstadoClima = null;   // lo último que dijo /api/clima/estado (para las incidencias)
 
         /** Escapa texto antes de meterlo en el HTML: los datos vienen de fuera (p. ej. la ubicación). */
         function esc(v) {
@@ -212,6 +230,27 @@
             if (v === true)  return '<span class="text-emerald-400"><i class="fa-solid fa-key mr-1"></i>sí</span>';
             if (v === false) return '<span class="text-rose-400"><i class="fa-solid fa-key mr-1"></i>no</span>';
             return '<span class="text-slate-500">—</span>';
+        }
+
+        /** dd/mm hh:mm de un epoch en ms. */
+        function fechaCorta(ms) {
+            const d = new Date(Number(ms)), dos = n => String(n).padStart(2, '0');
+            return `${dos(d.getDate())}/${dos(d.getMonth() + 1)} ${dos(d.getHours())}:${dos(d.getMinutes())}`;
+        }
+
+        /** Estado del token de la WS (B3). El valor del token NUNCA llega al panel: solo si existe y cuándo caduca. */
+        function textoToken(e) {
+            if (e.tieneToken === undefined) return '<span class="text-slate-500">—</span>';
+            if (!e.tieneToken) return '<span class="text-rose-400"><i class="fa-solid fa-ticket mr-1"></i>no emitido</span>';
+            if (e.tokenExpira === null || e.tokenExpira === undefined) return '<span class="text-emerald-400"><i class="fa-solid fa-ticket mr-1"></i>emitido (no caduca)</span>';
+            if (Number(e.tokenExpira) <= Date.now()) return '<span class="text-amber-300"><i class="fa-solid fa-ticket mr-1"></i>caducado</span>';
+            return `<span class="text-emerald-400"><i class="fa-solid fa-ticket mr-1"></i>emitido (caduca ${esc(fechaCorta(e.tokenExpira))})</span>`;
+        }
+
+        /** Registrada en WM_Registry = tiene credencial (token) emitida. */
+        function textoRegistrada(e) {
+            if (e.tieneToken === undefined) return '<span class="text-slate-500">—</span>';
+            return e.tieneToken ? '<span class="text-emerald-400">sí</span>' : '<span class="text-rose-400">no</span>';
         }
 
         function pintarEstaciones(estaciones) {
@@ -270,8 +309,10 @@
                         <div class="text-xs text-slate-300 space-y-1">
                             <div class="flex justify-between"><span class="text-slate-400">Ubicación</span><span class="font-medium text-slate-100">${esc(e.ubicacion) || '—'}</span></div>
                             <div class="flex justify-between"><span class="text-slate-400">Ciudad</span><span class="font-medium text-slate-100">${esc(e.ciudad) || '—'}</span></div>
-                            <div class="flex justify-between"><span class="text-slate-400">Registrada</span><span class="font-medium text-emerald-400">sí</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Registrada</span><span class="font-medium">${textoRegistrada(e)}</span></div>
+                            <div class="flex justify-between"><span class="text-slate-400">Token</span><span class="font-medium">${textoToken(e)}</span></div>
                             <div class="flex justify-between"><span class="text-slate-400">Clave AES</span><span class="font-medium">${textoClave(e)}</span></div>
+                            ${e.errorCifrado ? `<div class="flex justify-between"><span class="text-slate-400">Cifrado</span><span class="font-medium text-rose-300"><i class="fa-solid fa-lock mr-1"></i>mensajes ininteligibles</span></div>` : ''}
                             <div class="flex justify-between"><span class="text-slate-400">Operario</span><span class="font-medium text-cyan-300">${esc(e.operador) || '-'}</span></div>
                             ${e.alertaClima ? `<div class="flex justify-between"><span class="text-slate-400">Clima</span><span class="font-medium text-amber-300"><i class="fa-solid fa-cloud-bolt mr-1"></i>${e.pendienteParada ? 'alerta: parará al acabar el riego' : 'alerta activa'}</span></div>` : ''}
                         </div>
@@ -311,7 +352,8 @@
         // ------------------------------------------------------------------ Paneles laterales
 
         const fila = (icono, color, texto) => `<div class="flex items-start space-x-2 ${color}"><i class="fa-solid ${icono} mt-0.5 w-4 text-center"></i><span>${texto}</span></div>`;
-        const pendiente = (ruta, issue) => fila('fa-hourglass-half', 'text-slate-500', `API_Central todavía no ofrece <code>${ruta}</code> (${issue}).`);
+        // Si una petición falla: un error neutro (la ruta existe; lo normal es que API_Central esté parada o caída)
+        const sinDatos = (que, plural) => fila('fa-circle-exclamation', 'text-rose-300', `No se ${plural ? 'pudieron' : 'pudo'} obtener ${esc(que)} de API_Central.`);
 
         function pintarIncidencias(status, estaciones) {
             const lineas = [];
@@ -322,8 +364,14 @@
                 if (e.estado === 'FUGA') lineas.push(fila('fa-triangle-exclamation', 'text-rose-300', `<b>${id}</b>: avería o fuga (el Engine no responde OK).`));
                 else if (e.estado === 'FUERA_DE_SERVICIO') lineas.push(fila('fa-ban', 'text-amber-300', `<b>${id}</b>: fuera de servicio${motivo ? ' (' + esc(motivo) + ')' : ''}.`));
                 else if (e.pendienteParada) lineas.push(fila('fa-cloud-bolt', 'text-amber-300', `<b>${id}</b>: alerta de clima durante el riego. Quedará fuera de servicio cuando termine.`));
-                else if (e.estado === 'DESCONECTADA') lineas.push(fila('fa-power-off', 'text-slate-400', `<b>${id}</b>: registrada pero sin conexión con Central.`));
+                else if (e.estado === 'DESCONECTADA') lineas.push(fila('fa-power-off', 'text-slate-400', `<b>${id}</b>: sin conexión con Central (Monitor caído o sin autenticar).`));
+                // B1: Central no entiende lo que manda la WS (clave cambiada en un extremo, mensaje en claro...)
+                if (e.errorCifrado) lineas.push(fila('fa-lock', 'text-rose-300 font-bold', `<b>${id}</b>: no se puede comunicar con la WS, mensajes ininteligibles (clave incorrecta).`));
             });
+            if (ultimoEstadoClima && ultimoEstadoClima.disponible === false) {
+                const m = ultimoEstadoClima.motivo ? ' (' + esc(ultimoEstadoClima.motivo) + ')' : '';
+                lineas.push(fila('fa-cloud-bolt', 'text-rose-300 font-bold', `No se puede acceder al clima: OpenWeather no disponible${m}.`));
+            }
             document.getElementById('lista-incidencias').innerHTML =
                 lineas.join('') || fila('fa-circle-check', 'text-emerald-400', 'Sin incidencias.');
         }
@@ -345,31 +393,67 @@
             const activos = estaciones.filter(e => e.estado === 'REGANDO' && e.operador && e.operador !== '-');
             el.innerHTML = (activos.map(e => fila('fa-user', 'text-slate-300', `<b>${esc(e.operador)}</b> — regando ${esc(e.idWS)}`)).join('')
                 || fila('fa-user-slash', 'text-slate-500', 'Ningún operario regando ahora mismo.'))
-                + '<div class="pt-2">' + pendiente('/api/operarios', '#13') + '</div>';
+                + '<div class="pt-2">' + sinDatos('los operarios', true) + '</div>';
         }
 
-        function pintarClima(r, estaciones) {
+        /** Cabecera del panel de clima: ¿llega WM_W a OpenWeather? (PUT /api/clima/estado que hace WM_W) */
+        function lineaOpenWeather(rEstado) {
+            if (!(rEstado && rEstado.ok && rEstado.datos)) return sinDatos('el estado de OpenWeather');
+            const d = rEstado.datos, cuando = d.ts ? ' · ' + esc(new Date(Number(d.ts)).toLocaleTimeString()) : '';
+            if (d.disponible === true)  return fila('fa-satellite', 'text-emerald-400', `OpenWeather: conectado${cuando}`);
+            if (d.disponible === false) return fila('fa-satellite', 'text-rose-300 font-bold', `No se puede acceder al clima: OpenWeather no disponible${d.motivo ? ' (' + esc(d.motivo) + ')' : ''}${cuando}`);
+            return fila('fa-satellite', 'text-slate-500', 'OpenWeather: WM_W todavía no ha informado.');
+        }
+
+        function pintarClima(r, estaciones, rEstado) {
             const el = document.getElementById('lista-clima');
+            const cabecera = '<div class="pb-2 mb-1 border-b border-slate-800">' + lineaOpenWeather(rEstado) + '</div>';
             if (r && r.ok && Array.isArray(r.datos)) {
-                el.innerHTML = r.datos.map(c => {
+                el.innerHTML = cabecera + (r.datos.map(c => {
                     const temp = c.temperatura ?? c.temp;
                     const a = c.alerta ?? c.alerta_clima ?? c.alertaClima;
                     const alerta = a === true || a === 1 || String(a).toUpperCase() === 'TRUE';
                     const quien = c.idWS ? `<b>${esc(c.idWS)}</b> · ${esc(c.ciudad) || '—'}` : `<b>${esc(c.ciudad)}</b>`;
-                    const txt = `${quien}${temp !== undefined ? ' · ' + esc(temp) + ' °C' : ''}${alerta ? ' · <b>ALERTA</b>' : ' · sin alerta'}`;
+                    const est = c.estado ? ' · ' + esc(String(c.estado).replace(/_/g, ' ').toLowerCase()) : '';
+                    const txt = `${quien}${temp !== undefined ? ' · ' + esc(temp) + ' °C' : ''}${est}${alerta ? ' · <b>ALERTA</b>' : ' · sin alerta'}`;
                     return fila(alerta ? 'fa-cloud-bolt' : 'fa-sun', alerta ? 'text-amber-300' : 'text-slate-300', txt);
-                }).join('') || fila('fa-sun', 'text-slate-500', 'Sin datos de clima todavía.');
+                }).join('') || fila('fa-sun', 'text-slate-500', 'Sin estaciones de las que dar el clima.'));
                 return;
             }
             const enAlerta = estaciones.filter(e => e.alertaClima === true || e.alertaClima === 1 || (e.motivo || e.motivoFs) === 'CLIMA');
-            el.innerHTML = (enAlerta.map(e => fila('fa-cloud-bolt', 'text-amber-300', `<b>${esc(e.idWS)}</b>${e.ciudad ? ' (' + esc(e.ciudad) + ')' : ''}: alerta de clima`)).join('')
+            el.innerHTML = cabecera + (enAlerta.map(e => fila('fa-cloud-bolt', 'text-amber-300', `<b>${esc(e.idWS)}</b>${e.ciudad ? ' (' + esc(e.ciudad) + ')' : ''}: alerta de clima`)).join('')
                 || fila('fa-sun', 'text-slate-300', 'Ninguna estación con alerta de clima.'))
-                + '<div class="pt-2">' + pendiente('/api/clima', '#13 y #24') + '</div>';
+                + '<div class="pt-2">' + sinDatos('el clima') + '</div>';
+        }
+
+        /** Duración legible: 75 -> "1 min 15 s". */
+        function duracionTexto(seg) {
+            seg = Math.max(0, Math.round(Number(seg) || 0));
+            return seg >= 60 ? `${Math.floor(seg / 60)} min ${seg % 60} s` : `${seg} s`;
+        }
+
+        /** Riegos en curso (B5). "restante" lo calcula Central con su temporizador: el reloj del navegador no influye. */
+        function pintarRiegos(r) {
+            const el = document.getElementById('tabla-riegos');
+            if (!(r && r.ok && Array.isArray(r.datos))) { el.innerHTML = sinDatos('los riegos en curso', true); return; }
+            if (r.datos.length === 0) { el.innerHTML = fila('fa-faucet', 'text-slate-500', 'No hay ningún riego en curso.'); return; }
+            const celda = (v, cls) => `<td class="py-1 pr-3 align-top ${cls || ''}">${v}</td>`;
+            el.innerHTML = `<table class="w-full text-left">
+                <thead class="text-slate-500"><tr><th class="pr-3 pb-1">Estación</th><th class="pr-3">Operario</th><th class="pr-3">Inicio</th><th class="pr-3">Duración</th><th>Restante</th></tr></thead>
+                <tbody class="text-slate-300 font-mono">${r.datos.map(g => {
+                    const dur = Number(g.duracion) || 0, rest = Number(g.restante);
+                    const inicio = String(g.inicio ?? '').slice(11, 19) || String(g.inicio ?? '—');   // "AAAA-MM-DD hh:mm:ss" -> hh:mm:ss
+                    const restante = dur > 0 ? (Number.isFinite(rest) && rest >= 0 ? duracionTexto(rest) : '—') : 'hasta que se pare';
+                    return '<tr class="border-t border-slate-800">'
+                        + celda(`<b class="text-emerald-300">${esc(g.idWS)}</b>`) + celda(esc(g.idFO ?? '-'), 'text-cyan-300') + celda(esc(inicio))
+                        + celda(dur > 0 ? esc(duracionTexto(dur)) : 'indefinida') + celda(esc(restante), dur > 0 ? 'text-emerald-400 font-bold' : 'text-slate-400')
+                        + '</tr>';
+                }).join('')}</tbody></table>`;
         }
 
         function pintarAuditoria(r) {
             const el = document.getElementById('tabla-auditoria');
-            if (!(r && r.ok && Array.isArray(r.datos))) { el.innerHTML = pendiente('/api/auditoria', '#13 y #26'); return; }
+            if (!(r && r.ok && Array.isArray(r.datos))) { el.innerHTML = sinDatos('la auditoría'); return; }
             if (r.datos.length === 0) { el.innerHTML = fila('fa-clipboard', 'text-slate-500', 'Todavía no hay registros de auditoría.'); return; }
             const celda = v => `<td class="py-1 pr-3 align-top">${esc(v ?? '')}</td>`;
             el.innerHTML = `<table class="w-full text-left">
@@ -382,7 +466,6 @@
         // ------------------------------------------------------------------ Ciclo de refresco
 
         async function actualizarDatos() {
-            ciclo++;
             const rEst = await pedir(API.estaciones);
             const estaciones = (rEst.ok && Array.isArray(rEst.datos)) ? rEst.datos : null;
             const status = estaciones ? 200 : rEst.status;
@@ -393,24 +476,17 @@
                 ultimasEstaciones = estaciones;
                 pintarEstaciones(estaciones);
             }
-            pintarIncidencias(status, ultimasEstaciones);
-            if (!estaciones) return;   // sin Central no tiene sentido pedir lo demás
+            if (!estaciones) { pintarIncidencias(status, ultimasEstaciones); return; }   // sin Central no tiene sentido pedir lo demás
 
-            // Las partes de la API que aún no existen (404) se vuelven a probar solo de vez en cuando
-            const toca = clave => disponible[clave] !== false || ciclo % 10 === 0;
-            const [rLogs, rOp, rClima, rAud] = await Promise.all([
-                pedir(API.logs),
-                toca('operarios') ? pedir(API.operarios) : null,
-                toca('clima')     ? pedir(API.clima)     : null,
-                toca('auditoria') ? pedir(API.auditoria) : null
+            const [rLogs, rOp, rClima, rClimaEstado, rRiegos, rAud] = await Promise.all([
+                pedir(API.logs), pedir(API.operarios), pedir(API.clima), pedir(API.climaEstado), pedir(API.riegos), pedir(API.auditoria)
             ]);
-            if (rOp)    disponible.operarios = rOp.ok && Array.isArray(rOp.datos);
-            if (rClima) disponible.clima     = rClima.ok && Array.isArray(rClima.datos);
-            if (rAud)   disponible.auditoria = rAud.ok && Array.isArray(rAud.datos);
-
-            if (rOp || disponible.operarios === false) pintarOperarios(rOp, estaciones);
-            if (rClima || disponible.clima === false)  pintarClima(rClima, estaciones);
-            if (rAud)   pintarAuditoria(rAud);
+            ultimoEstadoClima = (rClimaEstado.ok && rClimaEstado.datos) ? rClimaEstado.datos : null;
+            pintarIncidencias(status, ultimasEstaciones);
+            pintarRiegos(rRiegos);
+            pintarOperarios(rOp, estaciones);
+            pintarClima(rClima, estaciones, rClimaEstado);
+            pintarAuditoria(rAud);
 
             if (rLogs.ok && Array.isArray(rLogs.datos)) {
                 const cont = document.getElementById('console-logs');
