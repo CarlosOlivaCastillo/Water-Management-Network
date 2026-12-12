@@ -34,6 +34,10 @@ public class WM_WS_E {
     private static volatile String claveRespaldo = null;
     // B2: true mientras las órdenes de Central no se pueden descifrar (para avisar solo al cambiar de estado)
     private static volatile boolean cifradoRoto = false;
+    // H6: la racha se cerró al restaurar la clave o con un KEY# nuevo; el siguiente mensaje bueno confirma la recuperación
+    private static volatile boolean recuperacionPendiente = false;
+    // H7: ya se avisó de que la telemetría no sale por Kafka caído (para no repetirlo cada segundo)
+    private static final AtomicBoolean telemetriaCaidaAvisada = new AtomicBoolean(false);
     // B7: estado de Kafka visto por el productor y por el consumidor (los avisos salen solo en el cambio)
     private static final AtomicBoolean kafkaEnvioOk = new AtomicBoolean(true);
     private static volatile boolean kafkaRecepcionOk = true;
@@ -238,9 +242,15 @@ public class WM_WS_E {
                         String tramaTelemetria = String.format(Locale.US, "TELEMETRIA#%s#%.2f#%.2f#%d",
                                 idWS, CAUDAL_ESTANDAR, volumenAcumulado, timestamp);
 
-                        if (enviarCifrado("telemetria-estaciones", tramaTelemetria, null)) {
-                            System.out.println("[TELEMETRÍA ENVIADA (cifrada)] " + tramaTelemetria);
-                        }
+                        // H7: "ENVIADA" solo cuando Kafka confirma la entrega; con Kafka caído se avisa una vez
+                        enviarCifrado("telemetria-estaciones", tramaTelemetria, null, ok -> {
+                            if (ok) {
+                                telemetriaCaidaAvisada.set(false);
+                                System.out.println("[TELEMETRÍA ENVIADA (cifrada)] " + tramaTelemetria);
+                            } else if (telemetriaCaidaAvisada.compareAndSet(false, true)) {
+                                System.out.println("[TELEMETRÍA NO ENVIADA: Kafka caído] " + tramaTelemetria);
+                            }
+                        });
 
                         if (segundosRestantes > 0) {
                             segundosRestantes--;
@@ -312,6 +322,7 @@ public class WM_WS_E {
                         boolean primera = (claveAES == null);
                         claveAES = peticion.substring("KEY#".length());
                         System.out.println(">>> [SEGURIDAD] Clave AES recibida del Monitor para [" + idWS + "]: Kafka cifrado activo.");
+                        cerrarRachaCifrado();   // H6: con la clave nueva, un fallo posterior es una incidencia nueva
                         if (claveRespaldo != null) {
                             // B2: la clave nueva sustituye a la corrompida y a la de respaldo: se recupera solo
                             claveRespaldo = null;
@@ -326,6 +337,7 @@ public class WM_WS_E {
                         // #20: Central revocó la clave (sin respuesta). Sin clave no se riega: se cierra la válvula.
                         claveAES = null;
                         claveRespaldo = null;   // B2: revocada, no hay clave buena que restaurar
+                        reiniciarRachaCifrado();   // H6: sin clave no hay racha que vigilar
                         if (regando) {
                             regando = false;
                             segundosRestantes = -1;
@@ -358,6 +370,12 @@ public class WM_WS_E {
 
     /** #19: envía a Kafka cifrado con la clave de la WS. Clave Kafka = idWS (en claro). Sin clave no se envía. */
     private static boolean enviarCifrado(String topic, String texto, String ipOrigen) {
+        return enviarCifrado(topic, texto, ipOrigen, null);
+    }
+
+    /** H7: igual, pero avisa a alResultado (true = entregado) desde el callback del productor. */
+    private static boolean enviarCifrado(String topic, String texto, String ipOrigen,
+                                         java.util.function.Consumer<Boolean> alResultado) {
         String clave = claveAES;
         if (clave == null || productor == null) {
             System.out.println(">>> [SEGURIDAD] Sin clave AES: no se envía a '" + topic + "' (" + texto + ")");
@@ -373,9 +391,11 @@ public class WM_WS_E {
                 // B7: el resultado llega por el callback (hilo del productor); se avisa solo al cambiar de estado
                 productor.send(registro, (meta, ex) -> {
                     if (ex != null) avisarFalloKafka(); else avisarKafkaOk();
+                    if (alResultado != null) alResultado.accept(ex == null);
                 });
             } catch (Exception ex) {
                 avisarFalloKafka();
+                if (alResultado != null) alResultado.accept(false);
                 return false;
             }
             return true;
@@ -399,21 +419,46 @@ public class WM_WS_E {
         }
         try {
             String texto = CryptoUtil.descifrar(clave, valor);
-            if (cifradoRoto) {
-                // B2: primer mensaje bueno tras una racha de fallos (claves iguales otra vez)
-                cifradoRoto = false;
-                System.out.println(">>> [SEGURIDAD] Comunicación cifrada con WM_Central restablecida.");
-            }
+            confirmarCifradoOk();
             return texto;
         } catch (Exception e) {
             System.out.println(">>> [SEGURIDAD] Mensaje rechazado: no se puede descifrar con la clave de [" + idWS + "] (otra clave o manipulado).");
-            if (!cifradoRoto) {
-                // B2: incidencia visible solo al primer mensaje de la racha, no en cada uno
-                cifradoRoto = true;
-                System.out.println(">>> [ERROR] Mensajes ininteligibles con WM_Central: no se pueden descifrar las órdenes (clave incorrecta).");
-            }
+            marcarCifradoRoto();
             return null;
         }
+    }
+
+    // H6: el estado de la racha lo tocan tres hilos (Kafka, teclado y Monitor): se cambia bajo el mismo cerrojo
+
+    /** B2: primer mensaje bueno tras una racha de fallos (o tras restaurar/cambiar la clave en plena racha). */
+    private static synchronized void confirmarCifradoOk() {
+        if (cifradoRoto || recuperacionPendiente) {
+            cifradoRoto = false;
+            recuperacionPendiente = false;
+            System.out.println(">>> [SEGURIDAD] Comunicación cifrada con WM_Central restablecida.");
+        }
+    }
+
+    /** B2: incidencia visible solo al primer mensaje de la racha, no en cada uno. */
+    private static synchronized void marcarCifradoRoto() {
+        recuperacionPendiente = false;
+        if (!cifradoRoto) {
+            cifradoRoto = true;
+            System.out.println(">>> [ERROR] Mensajes ininteligibles con WM_Central: no se pueden descifrar las órdenes (clave incorrecta).");
+        }
+    }
+
+    /** H6: la clave ha cambiado (restaurada o KEY# nuevo). Se cierra la racha para que un fallo nuevo vuelva a avisar;
+     *  si estaba abierta, el siguiente mensaje bueno anuncia la recuperación. */
+    private static synchronized void cerrarRachaCifrado() {
+        if (cifradoRoto) recuperacionPendiente = true;
+        cifradoRoto = false;
+    }
+
+    /** H6: estado limpio (al corromper la clave o con KEY_REVOKED): no hay recuperación que anunciar. */
+    private static synchronized void reiniciarRachaCifrado() {
+        cifradoRoto = false;
+        recuperacionPendiente = false;
     }
 
     /** B7: primer envío fallido a Kafka (broker caído o inalcanzable). Solo se avisa en el cambio. */
@@ -444,6 +489,7 @@ public class WM_WS_E {
             String aleatoria = CryptoUtil.generarClave();   // clave AES válida pero distinta de la de Central
             claveRespaldo = claveAES;
             claveAES = aleatoria;
+            reiniciarRachaCifrado();   // H6: corrupción nueva = racha nueva, el primer fallo debe avisar
             System.out.println(">>> [DEMO CLAVE] Clave AES de [" + idWS + "] CORROMPIDA solo en el Engine: Central no entenderá lo que se le envíe ni el Engine sus órdenes.");
         } catch (Exception e) {
             System.out.println(">>> [DEMO CLAVE] No se pudo generar la clave aleatoria: " + e.getMessage());
@@ -459,6 +505,7 @@ public class WM_WS_E {
         }
         claveAES = buena;
         claveRespaldo = null;
+        cerrarRachaCifrado();   // H6: el siguiente mensaje bueno avisa de la recuperación
         System.out.println(">>> [DEMO CLAVE] Clave AES de [" + idWS + "] RESTAURADA: vuelve a coincidir con la de Central.");
     }
 
