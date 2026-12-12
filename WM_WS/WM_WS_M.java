@@ -9,6 +9,9 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Scanner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -44,6 +47,23 @@ public class WM_WS_M {
     private static DataOutputStream salidaEngine = null;
     private static String claveEnEngine = null;   // la última clave que tiene el Engine
 
+    // --- B3/B4: API del Registry autenticada y tokens con caducidad ---
+    private static String apiKeyRegistry = null;          // REGISTRY_API_KEY: clave de alta (cabecera X-Api-Key)
+    private static volatile Long tokenExpira = null;      // caducidad del token (epoch ms); null = no caduca o no se sabe
+    // --- B1/B7: avisos de error y de restauración (solo cuando cambia la situación) ---
+    private static volatile boolean registryCaido = false;   // el último intento con el Registry no tuvo respuesta
+    private static volatile boolean centralPerdida = false;  // se perdió (o no se pudo abrir) la conexión con Central
+    private static final DateTimeFormatter FORMATO_FECHA = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
+    /**
+     * B1: Central contesta algo que no se entiende (trama con LRC mal, respuesta que no se descifra con
+     * nuestra clave, o "<NACK>" en claro a un mensaje cifrado = no ha podido descifrarlo). No es un fallo de red:
+     * la conexión está viva pero las claves no casan. Se corta y el AUTH siguiente trae una clave nueva.
+     */
+    private static class MensajesIninteligibles extends IOException {
+        MensajesIninteligibles(String detalle) { super(detalle); }
+    }
+
     public static void main(String[] args) {
         if (args.length < 4) {
             System.out.println("Uso: java WM_WS_M <Puerto_Escucha_Engine> <IP_Central> <Puerto_Central> <ID_WS> [Ubicacion] [Ciudad] [IP_Registry] [Puerto_Registry]");
@@ -61,12 +81,18 @@ public class WM_WS_M {
         puertoRegistry = (args.length >= 8) ? Integer.parseInt(args[7]) : 8090;
         String auto = System.getenv("AUTO_ALTA");
         autoAlta = "1".equals(auto) || "true".equalsIgnoreCase(auto);
+        String clave = System.getenv("REGISTRY_API_KEY");
+        apiKeyRegistry = (clave == null || clave.isBlank()) ? null : clave.trim();
+        if (apiKeyRegistry == null) {
+            System.out.println("[REGISTRY] AVISO: REGISTRY_API_KEY no está definida: el alta solo funcionará si el Registry no exige clave de alta.");
+        }
 
         // 1. Si ya tenemos credencial de una ejecución anterior, nos autenticamos directamente.
         //    Si no, la estación espera a que el operario la dé de alta desde el menú.
         token = leerCredencial();
+        tokenExpira = leerCaducidad();
         if (token != null) {
-            System.out.println("[" + idWS + "] Credencial encontrada en " + ficheroCredencial() + ".");
+            System.out.println("[" + idWS + "] Credencial encontrada en " + ficheroCredencial() + " (" + descripcionCaducidad() + ").");
             autenticar();
         } else if (!autoAlta) {
             System.out.println("[" + idWS + "] Sin credencial: la estación no existe para Central hasta que se dé de alta (opción 1).");
@@ -94,11 +120,17 @@ public class WM_WS_M {
                             }
                         }
                     }
+                } catch (MensajesIninteligibles e) {
+                    // B1: ya avisado en pedirCentral. Se corta para que el siguiente AUTH traiga una clave nueva
+                    centralConectada = false;
+                    centralPerdida = true;
+                    cerrarSocketCentral();
                 } catch (Exception e) {
                     if (centralConectada) {
                         centralConectada = false;
                         System.out.println("[ERROR] Imposible conectar con WM_Central (conexión perdida). Reintentando reconexión...");
                     }
+                    centralPerdida = true;
                     cerrarSocketCentral();
                 }
             }
@@ -131,6 +163,28 @@ public class WM_WS_M {
 
     /** manual = lo pide el operario con la opción 3: es lo único que levanta una revocación (D7). */
     private static void conectarConCentral(boolean manual) {
+        if (!intentarAuth(manual)) return;
+        // B3: token caducado. No es una revocación (D7 no aplica): se renueva solo y se repite el AUTH.
+        // Se hace FUERA de lockCentral: renovarToken() es synchronized y la baja coge esos dos candados en el otro orden.
+        System.out.println("[SEGURIDAD] Token caducado: renovándolo en WM_Registry...");
+        if (!renovarToken()) {
+            activa = false;
+            System.out.println("[ERROR] No se ha podido renovar el token caducado: la estación no se conecta a WM_Central."
+                    + " Renuévalo con la opción 4 (o Baja + Alta) y autentica con la 3.");
+            return;
+        }
+        if (intentarAuth(manual)) {   // un solo reintento: no se entra en bucle
+            activa = false;
+            System.out.println("[ERROR] WM_Central sigue viendo caducado el token recién renovado (¿relojes desajustados?)."
+                    + " La estación no se conecta.");
+        }
+    }
+
+    /**
+     * AUTH por el socket TLS. Devuelve true solo si Central responde <NACK>#TOKEN_CADUCADO (el que llama lo renueva);
+     * en el resto de casos ya ha hecho lo que tocaba y devuelve false.
+     */
+    private static boolean intentarAuth(boolean manual) {
         synchronized (lockCentral) {
             try {
                 cerrarSocketCentral();
@@ -148,17 +202,33 @@ public class WM_WS_M {
                     System.out.println("[ERROR] Sin token de Registry. Da de alta la estación primero.");
                     centralConectada = false;
                     cerrarSocketCentral();
-                    return;
+                    return false;
                 }
                 String mensajeRegistro = "AUTH#" + idWS + "#" + token + (manual ? "#MANUAL" : "");
                 salidaCentral.writeUTF(ProtocoloUtil.empaquetar(mensajeRegistro));
                 String ackTrama = entradaCentral.readUTF();
-                String ack = ProtocoloUtil.desempaquetar(ackTrama);
+                String ack;
+                try {
+                    ack = ProtocoloUtil.desempaquetar(ackTrama);
+                } catch (Exception e) {
+                    // B1: hay conexión, pero la respuesta llega corrupta (STX/ETX/LRC): no es un fallo de red
+                    avisarIninteligible("respuesta al AUTH con trama no válida: " + e.getMessage());
+                    centralConectada = false;
+                    centralPerdida = true;
+                    cerrarSocketCentral();
+                    return false;
+                }
 
                 if (ack.startsWith("<NACK>")) {
                     centralConectada = false;
                     cerrarSocketCentral();
-                    if (ack.contains("REVOCADA")) {
+                    if (ack.equals("<NACK>")) {
+                        // Sin motivo = Central no ha podido leer nuestra trama de AUTH
+                        centralPerdida = true;
+                        avisarIninteligible("WM_Central no entiende nuestra trama de AUTH y responde <NACK>");
+                    } else if (ack.contains("TOKEN_CADUCADO")) {
+                        return true;   // B3: lo renueva conectarConCentral, fuera del candado
+                    } else if (ack.contains("REVOCADA")) {
                         // D7: una WS revocada no vuelve sola; solo con la opción 3
                         claveRevocada(claveAES);
                     } else if (ack.contains("CRED_INVALIDA") || ack.contains("NO_REGISTRADA")) {
@@ -168,13 +238,13 @@ public class WM_WS_M {
                     } else {
                         System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack);
                     }
-                    return;
+                    return false;
                 }
                 if (!ack.startsWith("<ACK>#")) {
                     System.out.println("[ERROR] Respuesta inesperada de WM_Central a AUTH.");
                     centralConectada = false;
                     cerrarSocketCentral();
-                    return;
+                    return false;
                 }
                 // La clave nueva sustituye a la anterior y se le pasa al Engine en el acto (KEY#)
                 claveAES = ack.substring("<ACK>#".length()).trim();
@@ -184,17 +254,38 @@ public class WM_WS_M {
                 centralConectada = true;
                 // Nunca se imprime la clave: solo que ha llegado
                 System.out.println("Conexión TLS y autenticación con WM_Central correcta [" + idWS + " - " + ubicacion + "] -> <ACK> (clave AES nueva recibida)");
+                if (centralPerdida) {   // B7: mensaje de restauración
+                    centralPerdida = false;
+                    System.out.println("[CENTRAL] Conexión con WM_Central restablecida");
+                }
 
                 // Si la estación estaba en fuga cuando cayó Central, re-informar del estado de fuga
                 if (enFuga) {
                     pedirCentral("FUGA#" + idWS);
                 }
+            } catch (MensajesIninteligibles e) {
+                // B1: ya avisado en pedirCentral; el hilo de vigilancia vuelve a autenticar con clave nueva
+                centralConectada = false;
+                centralPerdida = true;
+                cerrarSocketCentral();
             } catch (Exception e) {
                 centralConectada = false;
+                centralPerdida = true;
                 cerrarSocketCentral();
                 System.out.println("[ERROR] Imposible conectar con WM_Central (" + ipCentral + ":" + puertoCentral + "). Modo autónomo activo.");
             }
+            return false;
         }
+    }
+
+    /** B1: aviso de la rúbrica "Unintelligible messages with WM_Central", distinto del fallo de red. */
+    private static void avisarIninteligible(String detalle) {
+        System.out.println("[ERROR] Mensajes ininteligibles con WM_Central (" + detalle + ")");
+    }
+
+    private static MensajesIninteligibles ininteligible(String detalle) {
+        avisarIninteligible(detalle);
+        return new MensajesIninteligibles(detalle);
     }
 
     private static void cerrarSocketCentral() {
@@ -270,7 +361,10 @@ public class WM_WS_M {
                     }
                 } catch (Exception ex) {
                     centralConectada = false;
-                    System.out.println("[ERROR] Imposible conectar con WM_Central al reportar fuga: " + ex.getMessage());
+                    centralPerdida = true;
+                    if (!(ex instanceof MensajesIninteligibles)) {   // el ininteligible ya se ha avisado (B1)
+                        System.out.println("[ERROR] Imposible conectar con WM_Central al reportar fuga: " + ex.getMessage());
+                    }
                 }
             } else {
                 System.out.println("[ERROR] Imposible conectar con WM_Central: Avería detectada localmente en [" + idWS + "]. Se notificará al reconectar.");
@@ -288,7 +382,10 @@ public class WM_WS_M {
                     }
                 } catch (Exception ex) {
                     centralConectada = false;
-                    System.out.println("[ERROR] Imposible conectar con WM_Central al reportar recuperación: " + ex.getMessage());
+                    centralPerdida = true;
+                    if (!(ex instanceof MensajesIninteligibles)) {
+                        System.out.println("[ERROR] Imposible conectar con WM_Central al reportar recuperación: " + ex.getMessage());
+                    }
                 }
             } else {
                 System.out.println("[ERROR] Imposible conectar con WM_Central: Recuperación registrada localmente en [" + idWS + "].");
@@ -300,18 +397,37 @@ public class WM_WS_M {
      * #20: envía un mensaje a Central cifrado con la clave de la WS (ENC#... dentro de la trama STX/ETX/LRC)
      * y devuelve la respuesta descifrada. Hay que llamarlo con lockCentral cogido.
      * Si Central contesta <NACK>#REAUTH (clave revocada, D7) lo gestiona y devuelve null.
+     * B1: un fallo de lectura es de red (IOException); una respuesta que llega pero no se entiende lanza
+     * MensajesIninteligibles (ya avisada por consola).
      */
     private static String pedirCentral(String plano) throws Exception {
         String clave = claveAES;
         if (clave == null) throw new IOException("Sin clave AES: hay que autenticarse");
         salidaCentral.writeUTF(ProtocoloUtil.empaquetar(CryptoUtil.cifrar(clave, plano)));
-        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+        String trama = entradaCentral.readUTF();   // aquí sí: si falla, es la red
+        String resp;
+        try {
+            resp = ProtocoloUtil.desempaquetar(trama);
+        } catch (Exception e) {
+            throw ininteligible("trama de respuesta no válida: " + e.getMessage());
+        }
         if (resp == null) throw new IOException("Sin respuesta de Central");
         if (resp.startsWith("<NACK>#REAUTH")) {
             claveRevocada(clave);
             return null;
         }
-        return CryptoUtil.esCifrado(resp) ? CryptoUtil.descifrar(clave, resp) : resp;
+        if (CryptoUtil.esCifrado(resp)) {
+            try {
+                return CryptoUtil.descifrar(clave, resp);
+            } catch (Exception e) {
+                throw ininteligible("la respuesta no se puede descifrar con la clave de " + idWS);
+            }
+        }
+        if (resp.equals("<NACK>")) {
+            // HiloServidor responde <NACK> en claro cuando no puede descifrar lo que le mandamos
+            throw ininteligible("WM_Central no puede descifrar nuestros mensajes y responde <NACK> en claro");
+        }
+        return resp;
     }
 
     /**
@@ -357,6 +473,7 @@ public class WM_WS_M {
                     case "1": altaEnRegistry(); break;
                     case "2": bajaEnRegistry(); break;
                     case "3": autenticar(true); break;
+                    case "4": renovarToken(); break;
                     case "":  break;
                     default:  System.out.println("Opción no válida.");
                 }
@@ -368,12 +485,20 @@ public class WM_WS_M {
     }
 
     private static void mostrarMenu() {
-        System.out.println("\n--- MONITOR " + idWS + " | credencial: " + (token != null ? "sí" : "no")
+        System.out.println("\n--- MONITOR " + idWS + " | credencial: " + (token != null ? "sí (" + descripcionCaducidad() + ")" : "no")
                 + " | Central: " + (!centralConectada ? "no conectada" : (claveAES != null ? "conectada (clave AES)" : "clave REVOCADA")) + " ---");
-        System.out.println("  1) Alta en Registry   2) Baja en Registry   3) Autenticar / Re-autenticar en Central");
+        System.out.println("  1) Alta en Registry   2) Baja en Registry   3) Autenticar / Re-autenticar en Central   4) Renovar token");
     }
 
-    /** POST /registry/ws. Si va bien, guarda el token (solo se recibe esta vez) en cred_<ID>.txt. */
+    /** B3: texto de la caducidad del token para el menú y los avisos. */
+    private static String descripcionCaducidad() {
+        Long exp = tokenExpira;
+        if (exp == null) return "sin caducidad conocida";
+        String fecha = FORMATO_FECHA.format(Instant.ofEpochMilli(exp).atZone(ZoneId.systemDefault()));
+        return (System.currentTimeMillis() > exp ? "token CADUCADO desde " : "token caduca el ") + fecha;
+    }
+
+    /** POST /registry/ws con la clave de alta (B4). Si va bien, guarda el token (solo se recibe esta vez) y su caducidad. */
     private static synchronized boolean altaEnRegistry() {
         if (token != null) {
             System.out.println("[REGISTRY] " + idWS + " ya tiene credencial. Para generar otra: Baja (2) y luego Alta (1).");
@@ -381,39 +506,89 @@ public class WM_WS_M {
         }
         String json = "{\"idWS\":\"" + escapar(idWS) + "\",\"ubicacion\":\"" + escapar(ubicacion)
                     + "\",\"ciudad\":\"" + escapar(ciudad) + "\"}";
-        HttpResponse<String> r = peticionRegistry("POST", "", json);
+        HttpResponse<String> r = peticionRegistry("POST", "", json, "X-Api-Key", apiKeyRegistry);
         if (r == null) return false;
 
         if (r.statusCode() == 201) {
-            Matcher m = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"").matcher(r.body());
-            if (!m.find()) {
+            String nuevo = tokenDe(r.body());
+            if (nuevo == null) {
                 System.out.println("[REGISTRY] Alta hecha pero la respuesta no trae token: " + r.body());
                 return false;
             }
-            token = m.group(1);
-            guardarCredencial(token);
-            System.out.println("[REGISTRY] Alta correcta (201). Credencial guardada en " + ficheroCredencial() + ".");
+            token = nuevo;
+            tokenExpira = expiraDe(r.body());
+            guardarCredencial(token, tokenExpira);
+            System.out.println("[REGISTRY] Alta correcta (201). Credencial guardada en " + ficheroCredencial()
+                    + " (" + descripcionCaducidad() + ").");
             return true;
+        }
+        if (r.statusCode() == 401) {
+            autoAlta = false;   // con una clave de alta mala no tiene sentido reintentar cada 2,5 s
+            System.out.println("[REGISTRY] Alta rechazada (401): la clave de alta (variable REGISTRY_API_KEY) "
+                    + (apiKeyRegistry == null ? "no está definida en este Monitor" : "no coincide con la del Registry") + ".");
+            return false;
         }
         if (r.statusCode() == 409) {
             autoAlta = false;   // no tiene sentido seguir reintentando
             System.out.println("[REGISTRY] " + idWS + " ya está registrada (409) y aquí no está su credencial. "
-                    + "Haz Baja (2) y luego Alta (1) para obtener una nueva.");
+                    + "La baja solo la puede pedir quien tenga su token (Baja (2) desde el Monitor que lo guarda) y luego Alta (1).");
             return false;
         }
         System.out.println("[REGISTRY] Alta rechazada (" + r.statusCode() + "): " + r.body());
         return false;
     }
 
-    /** DELETE /registry/ws/{id}. Borra la credencial local y corta la conexión con Central. */
+    /**
+     * B3: POST /registry/ws/{id}/token con el token actual (aunque haya caducado). El Registry devuelve
+     * uno nuevo con caducidad nueva; el anterior deja de valer. true si se ha renovado y guardado.
+     */
+    private static synchronized boolean renovarToken() {
+        if (token == null) {
+            System.out.println("[REGISTRY] No hay credencial que renovar: primero da de alta la estación (opción 1).");
+            return false;
+        }
+        HttpResponse<String> r = peticionRegistry("POST", "/" + idWS + "/token", null, "Authorization", "Bearer " + token);
+        if (r == null) return false;
+
+        if (r.statusCode() == 200) {
+            String nuevo = tokenDe(r.body());
+            if (nuevo == null) {
+                System.out.println("[REGISTRY] Renovación hecha pero la respuesta no trae token: " + r.body());
+                return false;
+            }
+            token = nuevo;
+            tokenExpira = expiraDe(r.body());
+            guardarCredencial(token, tokenExpira);
+            System.out.println("[REGISTRY] Token renovado (200) y guardado en " + ficheroCredencial()
+                    + " (" + descripcionCaducidad() + ").");
+            return true;
+        }
+        if (r.statusCode() == 404) {
+            System.out.println("[REGISTRY] " + idWS + " no existe en el Registry (404): hay que darla de alta (opción 1).");
+        } else if (r.statusCode() == 401 || r.statusCode() == 403) {
+            System.out.println("[REGISTRY] Renovación rechazada (" + r.statusCode() + "): el Registry no acepta el token guardado. "
+                    + "Haz Baja (2) y Alta (1) para obtener uno nuevo.");
+        } else {
+            System.out.println("[REGISTRY] Renovación rechazada (" + r.statusCode() + "): " + r.body());
+        }
+        return false;
+    }
+
+    /** DELETE /registry/ws/{id} con Bearer (B4). Borra la credencial local y corta la conexión con Central. */
     private static synchronized void bajaEnRegistry() {
-        HttpResponse<String> r = peticionRegistry("DELETE", "/" + idWS, null);
+        if (token == null) {
+            // B4: el Registry solo da de baja a quien presenta el token de ESA estación
+            System.out.println("[REGISTRY] Sin credencial local: no se puede pedir la baja (el Registry exige el token de la estación).");
+            return;
+        }
+        HttpResponse<String> r = peticionRegistry("DELETE", "/" + idWS, null, "Authorization", "Bearer " + token);
         if (r == null) return;
 
         if (r.statusCode() == 204 || r.statusCode() == 404) {
             autoAlta = false;            // una baja pedida a mano no se deshace sola
             activa = false;
             token = null;
+            tokenExpira = null;
             claveAES = null;
             borrarCredencial();
             synchronized (lockCentral) {
@@ -423,6 +598,8 @@ public class WM_WS_M {
             System.out.println(r.statusCode() == 204
                     ? "[REGISTRY] Baja correcta (204). Credencial borrada y conexión con Central cerrada."
                     : "[REGISTRY] " + idWS + " no estaba registrada (404). Credencial local borrada.");
+        } else if (r.statusCode() == 401 || r.statusCode() == 403) {
+            System.out.println("[REGISTRY] Baja rechazada (" + r.statusCode() + "): el Registry no acepta el token guardado de " + idWS + ".");
         } else {
             System.out.println("[REGISTRY] Baja rechazada (" + r.statusCode() + "): " + r.body());
         }
@@ -446,8 +623,9 @@ public class WM_WS_M {
     /**
      * Petición HTTPS al Registry. Devuelve null si no se pudo hacer (y ya ha explicado por qué).
      * El certificado del servidor se comprueba contra nuestro truststore: no se desactiva nada.
+     * B4: cabecera/valor = la autenticación de la petición (X-Api-Key o Authorization: Bearer); valor null = no se manda.
      */
-    private static HttpResponse<String> peticionRegistry(String metodo, String sufijo, String json) {
+    private static HttpResponse<String> peticionRegistry(String metodo, String sufijo, String json, String cabecera, String valor) {
         String url = "https://" + ipRegistry + ":" + puertoRegistry + "/registry/ws" + sufijo;
         try {
             if (clienteHttps == null) {
@@ -459,12 +637,17 @@ public class WM_WS_M {
             HttpRequest.BodyPublisher cuerpo = (json == null)
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8);
-            HttpRequest peticion = HttpRequest.newBuilder(URI.create(url))
+            HttpRequest.Builder peticion = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(5))
                     .header("Content-Type", "application/json; charset=UTF-8")
-                    .method(metodo, cuerpo)
-                    .build();
-            return clienteHttps.send(peticion, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    .method(metodo, cuerpo);
+            if (cabecera != null && valor != null) peticion.header(cabecera, valor);
+            HttpResponse<String> r = clienteHttps.send(peticion.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (registryCaido) {   // B7: mensaje de restauración en la primera respuesta tras un fallo
+                registryCaido = false;
+                System.out.println("[REGISTRY] WM_Registry disponible de nuevo");
+            }
+            return r;
         } catch (SSLException e) {
             System.out.println("[REGISTRY] Conexión HTTPS rechazada: el certificado de " + ipRegistry
                     + " no es de confianza o no vale para esa dirección (" + e.getMessage() + ")");
@@ -472,17 +655,43 @@ public class WM_WS_M {
             System.out.println("[REGISTRY] " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            // B1: conexión rechazada, sin respuesta a tiempo o cortada: el mensaje de la rúbrica, sin la traza
+            registryCaido = true;
+            System.out.println("[ERROR] WM_Registry no responde (" + ipRegistry + ":" + puertoRegistry + ")");
         } catch (Exception e) {
             System.out.println("[REGISTRY] No se puede contactar con " + url + " (" + e + ")");
         }
         return null;
     }
 
+    /** "token" de una respuesta JSON del Registry, o null. */
+    private static String tokenDe(String json) {
+        Matcher m = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"").matcher(json == null ? "" : json);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** "expira" (epoch ms) de una respuesta JSON del Registry; null si viene null o no viene (no caduca). */
+    private static Long expiraDe(String json) {
+        Matcher m = Pattern.compile("\"expira\"\\s*:\\s*(\\d+)").matcher(json == null ? "" : json);
+        return m.find() ? Long.valueOf(m.group(1)) : null;
+    }
+
     // --- Credencial en disco: cred_<ID>.txt (en DIR_CRED si está definida; si no, en la carpeta actual) ---
+    // B3: la caducidad va aparte, en cred_<ID>_expira.txt, para que cred_<ID>.txt siga siendo SOLO el token
+    // (lo leen así las pruebas y los ficheros de antes). Si falta, se trata como "sin caducidad conocida".
 
     private static Path ficheroCredencial() {
+        return Paths.get(dirCredencial(), "cred_" + idWS + ".txt");
+    }
+
+    private static Path ficheroCaducidad() {
+        return Paths.get(dirCredencial(), "cred_" + idWS + "_expira.txt");
+    }
+
+    private static String dirCredencial() {
         String dir = System.getenv("DIR_CRED");
-        return Paths.get((dir == null || dir.isBlank()) ? "." : dir, "cred_" + idWS + ".txt");
+        return (dir == null || dir.isBlank()) ? "." : dir;
     }
 
     private static String leerCredencial() {
@@ -490,6 +699,8 @@ public class WM_WS_M {
             Path f = ficheroCredencial();
             if (!Files.isRegularFile(f)) return null;
             String t = Files.readString(f, StandardCharsets.UTF_8).trim();
+            int salto = t.indexOf('\n');   // por si alguien la guardó con más líneas: el token es la primera
+            if (salto >= 0) t = t.substring(0, salto).trim();
             return t.isEmpty() ? null : t;
         } catch (IOException e) {
             System.out.println("[" + idWS + "] No se puede leer la credencial: " + e.getMessage());
@@ -497,13 +708,29 @@ public class WM_WS_M {
         }
     }
 
-    private static void guardarCredencial(String t) {
+    private static Long leerCaducidad() {
+        try {
+            Path f = ficheroCaducidad();
+            if (!Files.isRegularFile(f)) return null;
+            String t = Files.readString(f, StandardCharsets.UTF_8).trim();
+            return t.isEmpty() ? null : Long.valueOf(t);
+        } catch (IOException | NumberFormatException e) {
+            return null;   // no es crítico: Central es quien decide si ha caducado
+        }
+    }
+
+    private static void guardarCredencial(String t, Long expira) {
         try {
             Path f = ficheroCredencial();
             Files.writeString(f, t, StandardCharsets.UTF_8);
             try {   // solo el dueño puede leerla (en Windows no hay permisos POSIX: se ignora)
                 Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
             } catch (UnsupportedOperationException ignored) {}
+            if (expira != null) {
+                Files.writeString(ficheroCaducidad(), String.valueOf(expira), StandardCharsets.UTF_8);
+            } else {
+                Files.deleteIfExists(ficheroCaducidad());
+            }
         } catch (IOException e) {
             System.out.println("[" + idWS + "] AVISO: no se pudo guardar la credencial (" + e.getMessage()
                     + "). Sirve hasta que se cierre el Monitor.");
@@ -512,6 +739,7 @@ public class WM_WS_M {
 
     private static void borrarCredencial() {
         try { Files.deleteIfExists(ficheroCredencial()); } catch (IOException ignored) {}
+        try { Files.deleteIfExists(ficheroCaducidad()); } catch (IOException ignored) {}
     }
 
     private static String escapar(String s) {

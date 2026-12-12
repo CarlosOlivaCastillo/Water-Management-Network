@@ -17,7 +17,12 @@ COPY --from=builder /app/out/ ./
 ENV PUERTO_REGISTRY=8090 \
     RUTA_BD=/datos/watermanagement.db \
     KEYSTORE=/certs/wm-keystore.p12 \
-    AUDIT_LOG=/datos/audit.log
+    AUDIT_LOG=/datos/audit.log \
+    TOKEN_TTL_MIN=1440
+
+# B4: REGISTRY_API_KEY (clave de alta, cabecera X-Api-Key) NO se fija en la imagen: es un secreto y llega por
+# entorno (compose). Sin ella el Registry arranca igual pero avisa de que las altas quedan sin proteger.
+# B3: TOKEN_TTL_MIN = minutos de vida de cada token (0 = no caducan).
 
 EXPOSE 8090
 

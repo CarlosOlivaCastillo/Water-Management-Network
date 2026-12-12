@@ -64,6 +64,8 @@ services:
       - "8090:8090" # HTTPS
     environment:
       PUERTO_REGISTRY: 8090
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: X-Api-Key que exige el alta (la conocen los Monitores)
+      TOKEN_TTL_MIN: ${TOKEN_TTL_MIN:-1440}   # B3: minutos de vida de un token (para la demo de caducidad: 1)
       RUTA_BD: /datos/watermanagement.db
     volumes:
       - bd_central:/datos
@@ -133,6 +135,7 @@ services:
       ID_WS: WS_01
       UBICACION: "Parque Central - Norte"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -173,6 +176,7 @@ services:
       ID_WS: WS_02
       UBICACION: "Parque Central - Sur"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -210,6 +214,7 @@ services:
       ID_WS: WS_03
       UBICACION: "Jardines del Prado"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -247,6 +252,7 @@ services:
       ID_WS: WS_04
       UBICACION: "Av. de las Palmeras"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -284,6 +290,7 @@ services:
       ID_WS: WS_05
       UBICACION: "Plaza Mayor"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -321,6 +328,7 @@ services:
       ID_WS: WS_06
       UBICACION: "Parque Fluvial Este"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt
@@ -358,6 +366,7 @@ services:
       ID_WS: WS_07
       UBICACION: "Vivero Municipal"
       AUTO_ALTA: 1   # se da de alta y se autentica solo (para la demo con menú, quita esta línea)
+      REGISTRY_API_KEY: ${REGISTRY_API_KEY:-wm-alta-dev}   # B4: clave de alta en el Registry (la misma que en registry)
     volumes:
       - ./certs/wm-truststore.p12:/certs/wm-truststore.p12:ro   # solo el certificado, sin la clave privada
       - cred_ws:/cred       # cred_<ID>.txt

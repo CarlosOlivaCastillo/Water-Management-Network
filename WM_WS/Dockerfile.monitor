@@ -21,7 +21,8 @@ ENV PUERTO_ENGINE=5000 \
     TRUSTSTORE=/certs/wm-truststore.p12 \
     DIR_CRED=/cred
 
-# /cred guarda cred_<ID>.txt (el token). /certs se monta desde la carpeta certs/ del repo.
+# /cred guarda cred_<ID>.txt (el token) y cred_<ID>_expira.txt (su caducidad, B3). /certs se monta desde certs/ del repo.
+# B4: REGISTRY_API_KEY (clave de alta en el Registry) llega por entorno desde el compose; no se fija en la imagen.
 RUN mkdir -p /cred
 
 # Puerto en el que el Monitor escucha al Engine

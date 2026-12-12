@@ -42,4 +42,19 @@ public class CredencialUtil {
         return MessageDigest.isEqual(hash(token).getBytes(StandardCharsets.UTF_8),
                                      hashGuardado.getBytes(StandardCharsets.UTF_8));
     }
+
+    /**
+     * B4: compara dos secretos en claro (p. ej. la clave de alta X-Api-Key) en tiempo constante.
+     * Se comparan sus SHA-256, que siempre miden lo mismo: así tampoco se filtra la longitud del secreto.
+     */
+    public static boolean secretosIguales(String recibido, String esperado) {
+        if (recibido == null || esperado == null) return false;
+        return MessageDigest.isEqual(hash(recibido).getBytes(StandardCharsets.UTF_8),
+                                     hash(esperado).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** B3: true si el token tiene caducidad (epoch ms) y ya ha pasado. null = no caduca. */
+    public static boolean caducado(Long expiraMs) {
+        return expiraMs != null && System.currentTimeMillis() > expiraMs;
+    }
 }

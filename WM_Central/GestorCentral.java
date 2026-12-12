@@ -37,7 +37,8 @@ public final class GestorCentral {
                 + "clave_aes TEXT, "
                 + "motivo_fs TEXT, "
                 + "alerta_clima INTEGER DEFAULT 0, "
-                + "pendiente_parada INTEGER DEFAULT 0"
+                + "pendiente_parada INTEGER DEFAULT 0, "
+                + "cred_expira INTEGER" // B3: caducidad del token (epoch ms; NULL = no caduca). La rellena el Registry
                 + ");";
         String sqlOperarios = "CREATE TABLE IF NOT EXISTS operarios ("
                 + "idFO TEXT PRIMARY KEY, "
@@ -76,6 +77,7 @@ public final class GestorCentral {
             // D9: cada causa de FUERA_DE_SERVICIO en su propia columna, para que una no pise a otra
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN bloqueo_central INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN revocada INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN cred_expira INTEGER"); } catch (SQLException ignored) {}
 
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_01', 'Operario Norte')");
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_02', 'Operario Sur')");
@@ -529,20 +531,24 @@ public final class GestorCentral {
 
     /**
      * Datos de las estaciones para la API: {idWS, estado, ubicacion, idFO, ciudad, motivo_fs,
-     * alerta_clima, pendiente_parada, tieneClave}. obtenerEstaciones() se queda como está porque
-     * su formato lo usa el protocolo con el FO.
+     * alerta_clima, pendiente_parada, tieneClave, tieneToken, tokenExpira}. obtenerEstaciones() se queda
+     * como está porque su formato lo usa el protocolo con el FO.
+     * B3/B5: f[9] = "1"/"0" (hay token emitido: cred_hash no es NULL; nunca se da el hash) y
+     * f[10] = cred_expira (epoch ms) como texto, o null si no caduca.
      */
     public synchronized List<String[]> obtenerDetalleEstaciones() {
         List<String[]> filas = new ArrayList<>();
         String sql = "SELECT idWS, estado, ubicacion, idFO, ciudad, motivo_fs, alerta_clima, pendiente_parada, "
-                   + "clave_aes IS NOT NULL AS tiene_clave FROM estaciones ORDER BY idWS";
+                   + "clave_aes IS NOT NULL AS tiene_clave, cred_hash IS NOT NULL AS tiene_token, cred_expira "
+                   + "FROM estaciones ORDER BY idWS";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 filas.add(new String[] {
                     rs.getString("idWS"), rs.getString("estado"), rs.getString("ubicacion"), rs.getString("idFO"),
                     rs.getString("ciudad"), FS.equals(rs.getString("estado")) ? rs.getString("motivo_fs") : null,
                     rs.getInt("alerta_clima") == 1 ? "1" : "0", rs.getInt("pendiente_parada") == 1 ? "1" : "0",
-                    rs.getInt("tiene_clave") == 1 ? "1" : "0"
+                    rs.getInt("tiene_clave") == 1 ? "1" : "0",
+                    rs.getInt("tiene_token") == 1 ? "1" : "0", rs.getString("cred_expira")
                 });
             }
         } catch (SQLException e) {
@@ -720,9 +726,11 @@ public final class GestorCentral {
     /**
      * AUTH (#16). manual = viene de la opción 3 del Monitor. Una WS revocada solo vuelve con un AUTH manual
      * (D7): si el Monitor se reconecta solo, se le responde <NACK>#REVOCADA y no se le da clave.
+     * B3: un token correcto pero caducado (ahora > cred_expira) responde <NACK>#TOKEN_CADUCADO; el Monitor
+     * lo renueva en el Registry (POST /registry/ws/{id}/token) y repite el AUTH. NULL = no caduca.
      */
     public synchronized String autenticarConToken(String idWS, String token, boolean manual) {
-        String sql = "SELECT cred_hash, revocada FROM estaciones WHERE idWS = ?";
+        String sql = "SELECT cred_hash, revocada, cred_expira FROM estaciones WHERE idWS = ?";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
             ps.setString(1, idWS);
             try (ResultSet rs = ps.executeQuery()) {
@@ -732,6 +740,11 @@ public final class GestorCentral {
                 String credHash = rs.getString("cred_hash");
                 if (!CredencialUtil.coincide(token, credHash)) {
                     return "<NACK>#CRED_INVALIDA";
+                }
+                // Se mira después del hash: solo a quien demuestra tener el token se le dice que ha caducado
+                long expira = rs.getLong("cred_expira");
+                if (!rs.wasNull() && CredencialUtil.caducado(expira)) {
+                    return "<NACK>#TOKEN_CADUCADO";
                 }
                 if (rs.getInt("revocada") == 1 && !manual) {
                     return "<NACK>#REVOCADA";
