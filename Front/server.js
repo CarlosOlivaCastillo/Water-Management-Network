@@ -25,7 +25,9 @@ app.use('/api', express.raw({ type: () => true, limit: '100kb' }), async (req, r
   try {
     const respuesta = await fetch(API_CENTRAL + req.originalUrl, {
       method: req.method,
-      headers: tieneCuerpo ? { 'Content-Type': req.get('Content-Type') || 'application/octet-stream' } : {},
+      // X-Forwarded-For: la IP real del navegador, para que la auditoría de Central sepa quién dio la orden
+      headers: Object.assign({ 'X-Forwarded-For': (req.socket.remoteAddress || '').replace(/^::ffff:/, '') },
+        tieneCuerpo ? { 'Content-Type': req.get('Content-Type') || 'application/octet-stream' } : {}),
       body: tieneCuerpo ? req.body : undefined,
       signal: AbortSignal.timeout(TIEMPO_MAX_MS),
     });

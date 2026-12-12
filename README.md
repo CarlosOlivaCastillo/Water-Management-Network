@@ -21,7 +21,8 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 | `WM_FO/` | `WM_FO` + `Dockerfile` |
 | `Front/` | Panel web en Node.js + Express (`server.js`, `public/index.html`) + `Dockerfile` |
 | `WM_Registry/` | `WM_Registry` (API REST por HTTPS de alta/baja de estaciones) + `Dockerfile` |
-| `common/` | Clases compartidas por varios módulos (`ProtocoloUtil`, `RedUtil`, `CredencialUtil`, `TlsUtil`) |
+| `WM_W/` | `WM_W` (Weather Control Office: OpenWeather -> alertas a API_Central) + `ciudades.txt` + `Dockerfile` |
+| `common/` | Clases compartidas (`ProtocoloUtil`, `RedUtil`, `CredencialUtil`, `TlsUtil`, `CryptoUtil`, `AuditLog`) |
 | `certs/` | `generar.sh` / `generar.ps1`: crean el certificado autofirmado (los `.p12` y `.pem` no se suben a GitHub) |
 | `pruebas/` | `smoke.sh`: batería automática de pruebas |
 | `lib/` | Librerías de terceros (Kafka, SLF4J, SQLite JDBC) |
@@ -39,7 +40,8 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 | :--- | :--- | :--- | :--- |
 | **`WM_Central` + `SQLite` + `Kafka`** | **Ordenador 1** *(o instancia AWS EC2)* | **`8080`** (Sockets TCP)<br>**`8081`** (API_Central, JSON)<br>**`3000`** (Panel web: Front en Node)<br>**`9092`** (Broker Kafka) | Escucha conexiones entrantes (`0.0.0.0`). Anuncia su propia IP (`<IP_CENTRAL>`) en Kafka. |
 | **`WM_Registry`** *(API REST de estaciones)* | **Ordenador 1** *(junto a Central: comparten la BD)* | **`8090`** (HTTPS REST) | Solo recibe peticiones. Usa el mismo fichero SQLite que Central (volumen `/datos`). |
-| **Estaciones (`WM_WS_M` + `WM_WS_E`)** | **Ordenador 2** *(PC Lab Estaciones)* | `5001` (`WS_01`), `5002` (`WS_02`)... *(comunicación interna M <-> E)* | Se conecta a **`<IP_CENTRAL>:8080`** (Sockets) y **`<IP_CENTRAL>:9092`** (Kafka). |
+| **Estaciones (`WM_WS_M` + `WM_WS_E`)** | **Ordenador 2** *(PC Lab Estaciones)* | `5001` (`WS_01`), `5002` (`WS_02`)... *(comunicación interna M <-> E)* | Se conecta a **`<IP_CENTRAL>:8080`** (socket TLS), **`:8090`** (Registry HTTPS) y **`:9092`** (Kafka, cifrado AES). |
+| **`WM_W`** *(clima)* | **Ordenador de Operarios** | Ninguno | Consulta OpenWeather y llama a **`<IP_CENTRAL>:8081/api/alertas`**. Necesita `OPENWEATHER_API_KEY` (no va en el repo). |
 | **Operarios (`WM_FO 1` y `WM_FO 2`)** | **Ordenador 3** *(PC Lab Operarios)* | Ninguno *(cliente Kafka)* | Se conecta a **`<IP_CENTRAL>:9092`** (Kafka). |
 
 ---
@@ -273,6 +275,29 @@ Respuestas: `200` `{"idWS","alerta","resultado"}` · `400` sin id · `404` la es
 ```bash
 curl -i -X PUT    localhost:8081/api/alertas/WS_01 -d '{"motivo":"Rain"}'   # el cuerpo es opcional
 curl -i -X DELETE localhost:8081/api/alertas/WS_01
+```
+
+---
+
+## 🔒 Seguridad de los canales, revocación y auditoría (R2)
+
+| Canal | Protección |
+| :--- | :--- |
+| Monitor → Registry | HTTPS; el Monitor verifica el certificado con su truststore |
+| Monitor ↔ Central (socket `:8080`) | TLS (`SSLServerSocket`). Primero `AUTH#id#token`: Central compara el hash del token y entrega una **clave AES-256 nueva**. Después, `PING`/`FUGA`/`FIN_FUGA` y sus respuestas van cifrados con esa clave (`ENC#<base64(iv‖cifrado+tag)>`, AES-GCM) dentro de la trama STX/ETX/LRC. Sin AUTH no se acepta nada, y cada conexión solo puede hablar de su propia estación. |
+| Central ↔ Engine (Kafka) | `ordenes-riego`, `telemetria-estaciones` y las peticiones de la estación en `peticiones_riego` van cifradas con la clave de la WS. La clave del mensaje Kafka es el `idWS`, en claro. El Monitor le pasa la clave al Engine con `KEY#…` y la anula con `KEY_REVOKED`. Lo que no se puede descifrar se descarta y se audita (`MSG_NO_DESCIFRABLE`). El FO no tiene clave: sus mensajes van en claro. |
+
+**Revocar una clave** (consola de Central: `8` / `revocar WS_01`, o el botón *Revocar* del panel): se para el riego si lo había, se borra la clave y la estación queda **FUERA DE SERVICIO (REVOCADA)**. En su siguiente PING, Central le responde `<NACK>#REAUTH`: el Monitor avisa, el Engine recibe `KEY_REVOKED` y deja de aceptar órdenes. **Solo la opción 3 del menú del Monitor** (re-autenticación manual) la devuelve a verde con una clave nueva. Si el Monitor se reinicia o reconecta solo, Central le responde `<NACK>#REVOCADA`.
+
+**Causas de fuera de servicio** (cada una en su columna; no se pisan): bloqueo manual de Central → revocación → alerta de clima, en ese orden de prioridad. `ACTIVAR` solo quita el bloqueo manual; si queda otra causa, la estación sigue en naranja con ese motivo.
+
+**Auditoría** (`common/AuditLog`): cada evento se guarda en `audit.log` (una línea JSON; en Docker, `/datos/audit.log`) y en la tabla `auditoria` (`GET /api/auditoria?limit=N`), con `ts, actor, ip, accion, descripcion, resultado`. Acciones: `AUTH_OK, AUTH_FAIL, ALTA_WS, BAJA_WS, MODIFICAR_WS, REVOCAR, FUGA, FIN_FUGA, BLOQUEO, ACTIVAR, ALERTA_CLIMA, FIN_ALERTA, RIEGO_INI, RIEGO_FIN, MSG_NO_DESCIFRABLE, ERROR`. La IP sale del socket (AUTH), de la cabecera Kafka `ip` (FO y Engine), del cliente HTTPS (Registry) o de `X-Forwarded-For` que añade el Front (API).
+
+```bash
+docker exec wm_central tail -f /datos/audit.log                          # auditoría en directo
+curl -s 'localhost:8081/api/auditoria?limit=20'                          # o por la API
+docker exec broker /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server broker:29092 \
+  --topic ordenes-riego --from-beginning --property print.key=true       # se ve WS_01 + ENC#... (nada en claro)
 ```
 
 ---

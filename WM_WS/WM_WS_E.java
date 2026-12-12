@@ -23,8 +23,11 @@ public class WM_WS_E {
     private static final double CAUDAL_ESTANDAR = 12.5; // Litros por segundo
     // ID de la estación: ya no viene por argumento, lo envía el Monitor con HELLO#<id> (#6)
     private static volatile String idWS = null;
-    // Clave AES de la estación: llega del Monitor con KEY#<b64> y se anula con KEY_REVOKED (se usará en la #19)
+    // Clave AES de la estación: llega del Monitor con KEY#<b64> y se anula con KEY_REVOKED (D6).
+    // Con ella se descifran las órdenes y se cifran la telemetría y las peticiones (#19).
     private static volatile String claveAES = null;
+    private static KafkaProducer<String, String> productor;
+    private static volatile String ipEstacion = null;   // cabecera "ip" de todo lo que se envía (#5)
 
     static {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
@@ -52,6 +55,7 @@ public class WM_WS_E {
         cargarVolumenPrevio(idWS);
         // IP de esta estación, viaja en la cabecera "ip" de sus peticiones (#5)
         final String ipOrigen = RedUtil.ipLocal(ipKafka);
+        ipEstacion = ipOrigen;
         System.out.println("Estación [" + idWS + "] con IP de origen " + ipOrigen);
 
         // Propiedades del productor Kafka (para telemetría y acciones manuales de la estación)
@@ -60,13 +64,14 @@ public class WM_WS_E {
         producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
         producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
         KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps);
+        productor = producer;
 
         // Si había volumen previo guardado antes de una caída del Engine, sincronizarlo con Central al recuperar
         if (volumenAcumulado > 0.0) {
             String tramaRecup = String.format(Locale.US, "TELEMETRIA#%s#0.00#%.2f#%d",
                     idWS, volumenAcumulado, System.currentTimeMillis());
-            producer.send(new ProducerRecord<>("telemetria-estaciones", idWS, tramaRecup));
-            System.out.println(">>> [RECUPERACIÓN ENGINE] Volumen previo de riego conservado (" + volumenAcumulado + " L) y reportado a Central.");
+            // Aún no hay clave (llega del Monitor justo después): se enviará cifrada en cuanto llegue (ver KEY#)
+            System.out.println(">>> [RECUPERACIÓN ENGINE] Volumen previo de riego conservado (" + volumenAcumulado + " L); se reportará a Central al recibir la clave.");
         }
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -94,7 +99,9 @@ public class WM_WS_E {
                             System.out.println(">>> [RECUPERACIÓN ENGINE] ¡Contingencia resuelta! El próximo reporte al Monitor será OK (Volumen final conservado: " + volumenAcumulado + " L).");
                         }
                     } else if (entrada.equals("2") || entrada.equalsIgnoreCase("RIEGO") || entrada.equalsIgnoreCase("START")) {
-                        if (averiaSimulada || !monitorConectado) {
+                        if (claveAES == null) {
+                            System.out.println(">>> [SEGURIDAD] [" + idWS + "] no tiene clave AES (sin autenticar o revocada): no puede pedir riegos.");
+                        } else if (averiaSimulada || !monitorConectado) {
                             System.out.println(">>> [ESTACIÓN AVERIADA] La estación [" + idWS + "] se encuentra Averiada (Monitor caído o Fuga activa). No se admiten riegos ni siquiera manualmente.");
                         } else {
                             String peticion = "START_RIEGO#" + idWS + "#CENTRAL#0";
@@ -133,7 +140,9 @@ public class WM_WS_E {
                 while (true) {
                     ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(1000));
                     for (ConsumerRecord<String, String> record : records) {
-                        String mensaje = record.value();
+                        // #19: la clave Kafka (en claro) dice para qué WS es; el valor va cifrado con SU clave
+                        if (record.key() != null && !record.key().equals(idWS)) continue;
+                        String mensaje = descifrarOrden(record.value());
                         if (mensaje != null) {
                             mensaje = mensaje.trim();
                             String[] partes = mensaje.split("#");
@@ -188,8 +197,9 @@ public class WM_WS_E {
                         String tramaTelemetria = String.format(Locale.US, "TELEMETRIA#%s#%.2f#%.2f#%d",
                                 idWS, CAUDAL_ESTANDAR, volumenAcumulado, timestamp);
 
-                        producer.send(new ProducerRecord<>("telemetria-estaciones", idWS, tramaTelemetria));
-                        System.out.println("[TELEMETRÍA ENVIADA] " + tramaTelemetria);
+                        if (enviarCifrado("telemetria-estaciones", tramaTelemetria, null)) {
+                            System.out.println("[TELEMETRÍA ENVIADA (cifrada)] " + tramaTelemetria);
+                        }
 
                         if (segundosRestantes > 0) {
                             segundosRestantes--;
@@ -257,13 +267,24 @@ public class WM_WS_E {
                         String respuestaTrama = ProtocoloUtil.empaquetar(respuesta);
                         flujoSalida.writeUTF(respuestaTrama);
                     } else if (peticion.startsWith("KEY#")) {
-                        // Preparado para la #19: el Monitor nos pasa la clave AES de la estación (sin respuesta)
+                        // #19: el Monitor nos pasa la clave AES de la estación (sin respuesta). Nunca se imprime.
+                        boolean primera = (claveAES == null);
                         claveAES = peticion.substring("KEY#".length());
-                        System.out.println(">>> [SEGURIDAD] Clave de cifrado recibida del Monitor para [" + idWS + "].");
+                        System.out.println(">>> [SEGURIDAD] Clave AES recibida del Monitor para [" + idWS + "]: Kafka cifrado activo.");
+                        if (primera && volumenAcumulado > 0.0 && !regando) {
+                            // Volumen pendiente de una caída anterior del Engine: ahora ya se puede mandar cifrado
+                            enviarCifrado("telemetria-estaciones", String.format(Locale.US, "TELEMETRIA#%s#0.00#%.2f#%d",
+                                    idWS, volumenAcumulado, System.currentTimeMillis()), null);
+                        }
                     } else if (peticion.equals("KEY_REVOKED")) {
-                        // Preparado para la #20: Central revocó la clave (sin respuesta)
+                        // #20: Central revocó la clave (sin respuesta). Sin clave no se riega: se cierra la válvula.
                         claveAES = null;
-                        System.out.println(">>> [SEGURIDAD] Clave revocada para [" + idWS + "]. Sin clave hasta re-autenticar.");
+                        if (regando) {
+                            regando = false;
+                            segundosRestantes = -1;
+                            guardarVolumenPrevio(idWS);
+                        }
+                        System.out.println(">>> [SEGURIDAD] Clave REVOCADA para [" + idWS + "]: válvula cerrada; no se aceptan órdenes hasta re-autenticar.");
                     }
                 }
             } catch (Exception e) {
@@ -285,9 +306,48 @@ public class WM_WS_E {
     // Peticiones de la estación a Central (riego manual y STOP) (#5):
     // clave Kafka = idWS (quien envía) y cabecera "ip" con la IP de la estación, para la auditoría
     private static void enviarPeticion(KafkaProducer<String, String> producer, String peticion, String ipOrigen) {
-        ProducerRecord<String, String> registro = new ProducerRecord<>("peticiones_riego", idWS, peticion);
-        registro.headers().add(RedUtil.CABECERA_IP, ipOrigen.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        producer.send(registro);
+        enviarCifrado("peticiones_riego", peticion, ipOrigen);
+    }
+
+    /** #19: envía a Kafka cifrado con la clave de la WS. Clave Kafka = idWS (en claro). Sin clave no se envía. */
+    private static boolean enviarCifrado(String topic, String texto, String ipOrigen) {
+        String clave = claveAES;
+        if (clave == null || productor == null) {
+            System.out.println(">>> [SEGURIDAD] Sin clave AES: no se envía a '" + topic + "' (" + texto + ")");
+            return false;
+        }
+        try {
+            ProducerRecord<String, String> registro = new ProducerRecord<>(topic, idWS, CryptoUtil.cifrar(clave, texto));
+            String ip = (ipOrigen != null) ? ipOrigen : ipEstacion;
+            if (ip != null) {
+                registro.headers().add(RedUtil.CABECERA_IP, ip.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            productor.send(registro);
+            return true;
+        } catch (Exception e) {
+            System.out.println(">>> [SEGURIDAD] Error al cifrar para '" + topic + "': " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** #19: descifra una orden de Central. Si no se puede (sin clave, en claro u otra clave) se rechaza: null. */
+    private static String descifrarOrden(String valor) {
+        if (valor == null) return null;
+        String clave = claveAES;
+        if (clave == null) {
+            System.out.println(">>> [SEGURIDAD] Mensaje rechazado: [" + idWS + "] no tiene clave AES para descifrar órdenes.");
+            return null;
+        }
+        if (!CryptoUtil.esCifrado(valor)) {
+            System.out.println(">>> [SEGURIDAD] Mensaje rechazado: la orden llegó en claro.");
+            return null;
+        }
+        try {
+            return CryptoUtil.descifrar(clave, valor);
+        } catch (Exception e) {
+            System.out.println(">>> [SEGURIDAD] Mensaje rechazado: no se puede descifrar con la clave de [" + idWS + "] (otra clave o manipulado).");
+            return null;
+        }
     }
 
     private static void guardarVolumenPrevio(String idWS) {

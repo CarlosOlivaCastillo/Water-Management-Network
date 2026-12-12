@@ -158,7 +158,7 @@ public class ApiCentral {
     }
 
     private static String escaparJson(String s) {
-        return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
+        return s == null ? "" : AuditLog.escaparJson(s);
     }
 
     /**
@@ -193,9 +193,9 @@ public class ApiCentral {
             String resultado;
             if (metodo.equals("PUT")) {
                 java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"motivo\"\\s*:\\s*\"([A-Za-z0-9 _.,:-]{1,40})\"").matcher(cuerpo);
-                resultado = WM_Central.alertaClima(idWS, m.find() ? m.group(1) : null);
+                resultado = WM_Central.alertaClima(idWS, m.find() ? m.group(1) : null, ipCliente(exchange));
             } else {
-                resultado = WM_Central.finAlertaClima(idWS);
+                resultado = WM_Central.finAlertaClima(idWS, ipCliente(exchange));
             }
 
             if ("NO_EXISTE".equals(resultado)) {
@@ -326,7 +326,7 @@ public class ApiCentral {
                 int iniciadas = 0;
                 for (String target : objetivos) {
                     // La web solo PIDE el riego; Central valida, envía al Engine y pone el temporizador
-                    if (WM_Central.iniciarRiego(target, "WEB_PANEL", duracion)) iniciadas++;
+                    if (WM_Central.iniciarRiego(target, "WEB_PANEL", duracion, ipCliente(exchange))) iniciadas++;
                 }
                 ok = iniciadas > 0;
                 msg = ok ? "Riego activado en " + iniciadas + " estación(es)"
@@ -335,7 +335,7 @@ public class ApiCentral {
                 int paradas = 0;
                 for (String target : objetivos) {
                     // Central cancela el temporizador, envía PARAR_RIEGO y avisa al FO real
-                    if (WM_Central.pararRiego(target)) paradas++;
+                    if (WM_Central.pararRiego(target, ipCliente(exchange))) paradas++;
                 }
                 ok = paradas > 0;
                 msg = ok ? "Riego detenido en " + paradas + " estación(es)" : "La estación no estaba regando";
@@ -375,19 +375,26 @@ public class ApiCentral {
 
             Map<String, String> params = parseFormBody(sb.toString());
             String idWS = params.get("idWS");
-            String accion = params.get("accion"); // BLOQUEAR / ACTIVAR
+            String accion = params.get("accion"); // BLOQUEAR / ACTIVAR / REVOCAR
+            String ip = ipCliente(exchange);
 
             boolean ok = false;
             String msg = "";
 
             if ("BLOQUEAR".equalsIgnoreCase(accion) && idWS != null) {
-                WM_Central.bloquearEstacion(idWS);
+                WM_Central.bloquearEstacion(idWS, "API", ip);
                 ok = true;
-                msg = "Estación(es) puesta(s) Out of Service";
+                msg = "Estación(es) puesta(s) fuera de servicio";
             } else if ("ACTIVAR".equalsIgnoreCase(accion) && idWS != null) {
-                WM_Central.activarEstacion(idWS);
-                ok = true;
-                msg = "Estación(es) activada(s)";
+                WM_Central.activarEstacion(idWS, "API", ip);
+                String motivo = "ALL".equalsIgnoreCase(idWS) ? null : GestorCentral.getInstance().obtenerMotivoFS(idWS);
+                ok = (motivo == null);
+                msg = ok ? "Estación(es) activada(s)" : idWS + " sigue fuera de servicio (" + motivo + ")";
+            } else if ("REVOCAR".equalsIgnoreCase(accion) && idWS != null) {
+                // #20: borra la clave AES de la WS -> FUERA_DE_SERVICIO (REVOCADA) hasta que se re-autentique
+                ok = WM_Central.revocarClave(idWS, "API", ip);
+                msg = ok ? "Clave de " + idWS + " revocada: tendrá que re-autenticarse desde su Monitor"
+                         : "No se pudo revocar: " + idWS + " no existe o no tiene clave";
             }
 
             String respuesta = "{\"success\":" + ok + ",\"message\":\"" + msg + "\"}";
@@ -414,7 +421,7 @@ public class ApiCentral {
             // Una orden por estación (no PARAR_RIEGO#ALL): en la R2 cada WS tendrá su propia clave AES
             int paradas = 0;
             for (String id : GestorCentral.getInstance().obtenerIdsEstaciones()) {
-                if (WM_Central.pararRiego(id)) paradas++;
+                if (WM_Central.pararRiego(id, ipCliente(exchange))) paradas++;
             }
             registrarEvento("🚨 PARADA DE EMERGENCIA GLOBAL (" + paradas + " estaciones)");
 
@@ -442,6 +449,23 @@ public class ApiCentral {
             }
         }
         return map;
+    }
+
+    /**
+     * IP de quien llama, para la auditoría (#28). Si la petición viene a través del Front, la IP real del
+     * navegador llega en X-Forwarded-For (la pone el Front); si no, es la IP de la conexión.
+     */
+    static String ipCliente(HttpExchange exchange) {
+        String reenviada = exchange.getRequestHeaders().getFirst("X-Forwarded-For");
+        String directa = exchange.getRemoteAddress().getAddress().getHostAddress();
+        if (reenviada != null && !reenviada.isBlank()) {
+            String ip = reenviada.split(",")[0].trim();
+            // Solo se acepta si tiene forma de IP: nada de texto libre en la auditoría
+            if (ip.matches("[0-9A-Fa-f:.]{2,45}")) {
+                return ip + " (vía " + directa + ")";
+            }
+        }
+        return directa;
     }
 
     private static void configurarCORS(HttpExchange exchange) {
@@ -473,7 +497,7 @@ public class ApiCentral {
                 Object v = e.getValue();
                 if (v == null) sb.append("null");
                 else if (v instanceof Number || v instanceof Boolean) sb.append(v);
-                else sb.append("\"").append(v.toString().replace("\"", "\\\"")).append("\"");
+                else sb.append("\"").append(AuditLog.escaparJson(v.toString())).append("\"");   // \\, comillas y control
             }
             sb.append("}");
         }

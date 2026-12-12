@@ -27,7 +27,8 @@ public class WM_WS_M {
     private static int puertoCentral;
     private static String idWS;
     private static String ubicacion;
-    // Clave AES de la estación (la dará Central al autenticar en la R2, #19). De momento siempre null.
+    // Clave AES de la estación: la da Central en cada AUTH (#16). Cifra el socket con Central (#20) y,
+    // pasada al Engine con KEY#, el canal Kafka (#19). null = sin autenticar o revocada.
     private static volatile String claveAES = null;
 
     // --- R2 (#15): alta/baja en WM_Registry por HTTPS y credencial de la estación ---
@@ -38,6 +39,10 @@ public class WM_WS_M {
     private static volatile String token = null;         // credencial; se guarda en cred_<ID>.txt
     private static volatile boolean activa = false;      // true = la estación debe estar conectada a Central
     private static volatile boolean autoAlta = false;    // AUTO_ALTA=1: alta y autenticación sin usar el menú
+    // Canal con el Engine (bucle de salud): permite pasarle KEY#/KEY_REVOKED en cuanto cambia la clave
+    private static final Object lockEngine = new Object();
+    private static DataOutputStream salidaEngine = null;
+    private static String claveEnEngine = null;   // la última clave que tiene el Engine
 
     public static void main(String[] args) {
         if (args.length < 4) {
@@ -85,11 +90,7 @@ public class WM_WS_M {
                     } else {
                         synchronized (lockCentral) {
                             if (salidaCentral != null && entradaCentral != null) {
-                                salidaCentral.writeUTF(ProtocoloUtil.empaquetar("PING#" + idWS));
-                                String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
-                                if (resp == null) {
-                                    throw new IOException("Sin respuesta de Central");
-                                }
+                                pedirCentral("PING#" + idWS);   // cifrado (#20); si la clave se revocó, gestiona el REAUTH
                             }
                         }
                     }
@@ -125,6 +126,11 @@ public class WM_WS_M {
     }
 
     private static void conectarConCentral() {
+        conectarConCentral(false);
+    }
+
+    /** manual = lo pide el operario con la opción 3: es lo único que levanta una revocación (D7). */
+    private static void conectarConCentral(boolean manual) {
         synchronized (lockCentral) {
             try {
                 cerrarSocketCentral();
@@ -137,35 +143,51 @@ public class WM_WS_M {
                 salidaCentral = new DataOutputStream(skCentral.getOutputStream());
                 entradaCentral = new DataInputStream(skCentral.getInputStream());
 
-                // #16 (pendiente): aquí irá AUTH#id#token por SSLSocket y Central devolverá la clave AES.
+                // #16: AUTH#id#token por el socket TLS; Central devuelve la clave AES de la estación
                 if (token == null) {
                     System.out.println("[ERROR] Sin token de Registry. Da de alta la estación primero.");
                     centralConectada = false;
                     cerrarSocketCentral();
                     return;
                 }
-                String mensajeRegistro = "AUTH#" + idWS + "#" + token;
+                String mensajeRegistro = "AUTH#" + idWS + "#" + token + (manual ? "#MANUAL" : "");
                 salidaCentral.writeUTF(ProtocoloUtil.empaquetar(mensajeRegistro));
                 String ackTrama = entradaCentral.readUTF();
                 String ack = ProtocoloUtil.desempaquetar(ackTrama);
 
                 if (ack.startsWith("<NACK>")) {
-                    System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack);
+                    centralConectada = false;
+                    cerrarSocketCentral();
+                    if (ack.contains("REVOCADA")) {
+                        // D7: una WS revocada no vuelve sola; solo con la opción 3
+                        claveRevocada(claveAES);
+                    } else if (ack.contains("CRED_INVALIDA") || ack.contains("NO_REGISTRADA")) {
+                        activa = false;   // no tiene sentido reintentar cada 2,5 s con una credencial que no vale
+                        System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack
+                                + ". Revisa la credencial: Baja (2) y Alta (1), y luego Autenticar (3).");
+                    } else {
+                        System.out.println("[ERROR] Autenticación DENEGADA por WM_Central: " + ack);
+                    }
+                    return;
+                }
+                if (!ack.startsWith("<ACK>#")) {
+                    System.out.println("[ERROR] Respuesta inesperada de WM_Central a AUTH.");
                     centralConectada = false;
                     cerrarSocketCentral();
                     return;
                 }
-                if (ack.startsWith("<ACK>#")) {
-                    claveAES = ack.substring("<ACK>#".length()).trim(); // declara private static volatile String claveAES = null; arriba
-                }
+                // La clave nueva sustituye a la anterior y se le pasa al Engine en el acto (KEY#)
+                claveAES = ack.substring("<ACK>#".length()).trim();
+                sincronizarClaveEngine();
 
+                activa = true;   // se marca aquí, con el lock y tras el ACK: no lo puede pisar un REAUTH viejo
                 centralConectada = true;
-                System.out.println("Conexión y autenticación con WM_Central correcta [" + idWS + " - " + ubicacion + "] -> Respuesta: " + ack);
+                // Nunca se imprime la clave: solo que ha llegado
+                System.out.println("Conexión TLS y autenticación con WM_Central correcta [" + idWS + " - " + ubicacion + "] -> <ACK> (clave AES nueva recibida)");
 
                 // Si la estación estaba en fuga cuando cayó Central, re-informar del estado de fuga
                 if (enFuga) {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FUGA#" + idWS));
-                    ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+                    pedirCentral("FUGA#" + idWS);
                 }
             } catch (Exception e) {
                 centralConectada = false;
@@ -190,17 +212,21 @@ public class WM_WS_M {
             DataInputStream flujoEntrada = new DataInputStream(skEngine.getInputStream());
 
             // Handshake (#6): el Monitor le dice al Engine qué estación es (sin respuesta)
-            flujoSalida.writeUTF(ProtocoloUtil.empaquetar("HELLO#" + idWS));
-            if (claveAES != null) {
-                flujoSalida.writeUTF(ProtocoloUtil.empaquetar("KEY#" + claveAES));
+            synchronized (lockEngine) {
+                flujoSalida.writeUTF(ProtocoloUtil.empaquetar("HELLO#" + idWS));
+                salidaEngine = flujoSalida;
+                claveEnEngine = null;   // Engine recién conectado: todavía no tiene clave
             }
 
             String ultimaRespuesta = null;
             while (true) {
+                // #19/#20: si la clave ha cambiado (AUTH nuevo) o se ha revocado, se le dice al Engine (D6)
+                sincronizarClaveEngine();
                 Thread.sleep(1000);
 
-                String tramaEnvio = ProtocoloUtil.empaquetar("STATUS_CHECK");
-                flujoSalida.writeUTF(tramaEnvio);
+                synchronized (lockEngine) {
+                    flujoSalida.writeUTF(ProtocoloUtil.empaquetar("STATUS_CHECK"));
+                }
 
                 String respuestaTrama = flujoEntrada.readUTF();
                 String respuesta = ProtocoloUtil.desempaquetar(respuestaTrama);
@@ -223,6 +249,9 @@ public class WM_WS_M {
                 }
             }
         } catch (Exception e) {
+            synchronized (lockEngine) {
+                salidaEngine = null;
+            }
             System.out.println("Conexión con Engine [" + idWS + "] perdida. Reportando avería (fuga) a WM_Central...");
             if (!enFuga) {
                 enFuga = true;
@@ -233,11 +262,10 @@ public class WM_WS_M {
 
     private static void reportarFuga() {
         synchronized (lockCentral) {
-            if (centralConectada && salidaCentral != null) {
+            if (centralConectada && salidaCentral != null && claveAES != null) {
                 try {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FUGA#" + idWS));
-                    if (entradaCentral != null) {
-                        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+                    String resp = pedirCentral("FUGA#" + idWS);
+                    if (resp != null) {
                         System.out.println("Avería (fuga) reportada a WM_Central de forma inmediata -> Respuesta: " + resp);
                     }
                 } catch (Exception ex) {
@@ -252,11 +280,10 @@ public class WM_WS_M {
 
     private static void reportarRecuperacion() {
         synchronized (lockCentral) {
-            if (centralConectada && salidaCentral != null) {
+            if (centralConectada && salidaCentral != null && claveAES != null) {
                 try {
-                    salidaCentral.writeUTF(ProtocoloUtil.empaquetar("FIN_FUGA#" + idWS));
-                    if (entradaCentral != null) {
-                        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+                    String resp = pedirCentral("FIN_FUGA#" + idWS);
+                    if (resp != null) {
                         System.out.println("Contingencia resuelta notificada a WM_Central [" + idWS + "] -> Respuesta: " + resp);
                     }
                 } catch (Exception ex) {
@@ -265,6 +292,52 @@ public class WM_WS_M {
                 }
             } else {
                 System.out.println("[ERROR] Imposible conectar con WM_Central: Recuperación registrada localmente en [" + idWS + "].");
+            }
+        }
+    }
+
+    /**
+     * #20: envía un mensaje a Central cifrado con la clave de la WS (ENC#... dentro de la trama STX/ETX/LRC)
+     * y devuelve la respuesta descifrada. Hay que llamarlo con lockCentral cogido.
+     * Si Central contesta <NACK>#REAUTH (clave revocada, D7) lo gestiona y devuelve null.
+     */
+    private static String pedirCentral(String plano) throws Exception {
+        String clave = claveAES;
+        if (clave == null) throw new IOException("Sin clave AES: hay que autenticarse");
+        salidaCentral.writeUTF(ProtocoloUtil.empaquetar(CryptoUtil.cifrar(clave, plano)));
+        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
+        if (resp == null) throw new IOException("Sin respuesta de Central");
+        if (resp.startsWith("<NACK>#REAUTH")) {
+            claveRevocada(clave);
+            return null;
+        }
+        return CryptoUtil.esCifrado(resp) ? CryptoUtil.descifrar(clave, resp) : resp;
+    }
+
+    /**
+     * Central ha revocado la clave: se le quita al Engine (KEY_REVOKED) y se espera a que el operario
+     * re-autentique. claveVieja = la clave con la que se habló; si mientras tanto ya hay otra (el operario
+     * acaba de re-autenticar), este aviso es viejo y se ignora.
+     */
+    private static void claveRevocada(String claveVieja) {
+        if (claveAES != null && !claveAES.equals(claveVieja)) return;
+        claveAES = null;
+        sincronizarClaveEngine();   // KEY_REVOKED al Engine en el acto
+        activa = false;    // no se re-autentica sola: lo decide el operario con la opción 3
+        System.out.println("\n[SEGURIDAD] Central ha REVOCADO la clave de " + idWS + ": la estación queda FUERA DE SERVICIO.");
+        System.out.println("            Re-autentícate con la opción 3 del menú para obtener una clave nueva.");
+    }
+
+    /** D6: pasa al Engine la clave actual (KEY#) o su anulación (KEY_REVOKED) si ha cambiado. */
+    private static void sincronizarClaveEngine() {
+        synchronized (lockEngine) {
+            String clave = claveAES;
+            if (salidaEngine == null || java.util.Objects.equals(clave, claveEnEngine)) return;
+            try {
+                salidaEngine.writeUTF(ProtocoloUtil.empaquetar(clave != null ? "KEY#" + clave : "KEY_REVOKED"));
+                claveEnEngine = clave;
+            } catch (IOException e) {
+                // El bucle de salud detectará la caída del Engine
             }
         }
     }
@@ -283,7 +356,7 @@ public class WM_WS_M {
                 switch (opcion) {
                     case "1": altaEnRegistry(); break;
                     case "2": bajaEnRegistry(); break;
-                    case "3": autenticar(); break;
+                    case "3": autenticar(true); break;
                     case "":  break;
                     default:  System.out.println("Opción no válida.");
                 }
@@ -296,7 +369,7 @@ public class WM_WS_M {
 
     private static void mostrarMenu() {
         System.out.println("\n--- MONITOR " + idWS + " | credencial: " + (token != null ? "sí" : "no")
-                + " | Central: " + (centralConectada ? "conectada" : "no conectada") + " ---");
+                + " | Central: " + (!centralConectada ? "no conectada" : (claveAES != null ? "conectada (clave AES)" : "clave REVOCADA")) + " ---");
         System.out.println("  1) Alta en Registry   2) Baja en Registry   3) Autenticar / Re-autenticar en Central");
     }
 
@@ -357,12 +430,17 @@ public class WM_WS_M {
 
     /** Conecta (o reconecta) con Central usando la credencial. Desde aquí el hilo de vigilancia mantiene la conexión. */
     private static void autenticar() {
+        autenticar(false);
+    }
+
+    /** manual = opción 3 del menú: además de reconectar, puede levantar una revocación (D7). */
+    private static void autenticar(boolean manual) {
         if (token == null) {
             System.out.println("[" + idWS + "] No hay credencial: primero da de alta la estación (opción 1).");
             return;
         }
-        activa = true;
-        conectarConCentral();
+        activa = true;   // para que el hilo de vigilancia reintente si Central no está
+        conectarConCentral(manual);
     }
 
     /**

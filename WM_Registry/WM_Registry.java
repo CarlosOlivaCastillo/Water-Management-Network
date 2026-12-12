@@ -77,6 +77,7 @@ public class WM_Registry {
                     + "pendiente_parada INTEGER DEFAULT 0)");
         }
         System.out.println("[REGISTRY] Conectado a la BD compartida (WAL activado).");
+        AuditLog.iniciar(rutaBD);   // #27: altas, bajas y cambios quedan en la auditoría
     }
 
     // ---------------------------------------------------------------- Router
@@ -158,12 +159,15 @@ public class WM_Registry {
                 ps.executeUpdate();
             } catch (SQLException e) {
                 if (e.getMessage() != null && (e.getMessage().contains("UNIQUE") || e.getMessage().contains("PRIMARY"))) {
+                    AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.ALTA_WS, "Alta de " + idWS + " rechazada: ya existe", AuditLog.DENEGADO);
                     responder(ex, 409, error("Ya existe una estación con id " + idWS));
                     return;
                 }
                 throw e;
             }
         }
+
+        AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.ALTA_WS, "Alta de " + idWS + " (" + ciudad.trim() + ")", AuditLog.OK);
 
         // 4. 201 Created + Location (dónde vive el recurso nuevo) + el token, por única vez
         ex.getResponseHeaders().set("Location", RUTA + "/" + idWS);
@@ -228,6 +232,8 @@ public class WM_Registry {
             responder(ex, 404, error("No existe la estación " + id));
             return;
         }
+        AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.MODIFICAR_WS, "Modificada " + id
+                + (ubicacion != null ? " ubicación='" + ubicacion.trim() + "'" : "") + (ciudad != null ? " ciudad='" + ciudad.trim() + "'" : ""), AuditLog.OK);
         responder(ex, 200, leerEstacion(id));
     }
 
@@ -251,6 +257,7 @@ public class WM_Registry {
                 }
             }
             if ("REGANDO".equalsIgnoreCase(estado)) {
+                AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id + " rechazada: está regando", AuditLog.DENEGADO);
                 responder(ex, 409, error("La estación " + id + " está regando: para el riego antes de darla de baja"));
                 return;
             }
@@ -259,7 +266,13 @@ public class WM_Registry {
                 ps.executeUpdate();
             }
         }
+        AuditLog.registrar("REGISTRY", ipDe(ex), AuditLog.BAJA_WS, "Baja de " + id, AuditLog.OK);
         responder(ex, 204, null);
+    }
+
+    /** IP del cliente HTTPS que hace la petición (para la auditoría, #27). */
+    private static String ipDe(HttpExchange ex) {
+        return ex.getRemoteAddress().getAddress().getHostAddress();
     }
 
     /** JSON público de una estación, o null si no existe. Solo campos que se pueden enseñar. */

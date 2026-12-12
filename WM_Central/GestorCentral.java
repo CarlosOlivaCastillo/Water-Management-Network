@@ -18,6 +18,7 @@ public final class GestorCentral {
                 st.execute("PRAGMA busy_timeout=5000;");
             }
             crearTablasIniciales();
+            AuditLog.iniciar(rutaBD);   // #26: misma BD, su propia conexión
         } catch (ClassNotFoundException | SQLException e) {
             System.out.println("ERROR al conectar con la base de datos: " + e.getMessage());
         }
@@ -72,6 +73,9 @@ public final class GestorCentral {
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN motivo_fs TEXT"); } catch (SQLException ignored) {}
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN alerta_clima INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
             try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN pendiente_parada INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
+            // D9: cada causa de FUERA_DE_SERVICIO en su propia columna, para que una no pise a otra
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN bloqueo_central INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
+            try { pstmt.execute("ALTER TABLE estaciones ADD COLUMN revocada INTEGER DEFAULT 0"); } catch (SQLException ignored) {}
 
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_01', 'Operario Norte')");
             pstmt.execute("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES ('FO_02', 'Operario Sur')");
@@ -102,8 +106,13 @@ public final class GestorCentral {
             }
             */
             // 2. Marcar estaciones como DESCONECTADA al reiniciar Central
+            // Las causas de FS (bloqueo_central, revocada, alerta_clima) sobreviven al reinicio de Central
             String com = "UPDATE estaciones SET estado = 'DESCONECTADA', idFO = NULL, duracion = 0, fecha_inicio = NULL, pendiente_parada = 0";
             try (PreparedStatement pstmt = conexionBBDD.prepareStatement(com)) {
+                pstmt.executeUpdate();
+            }
+            try (PreparedStatement pstmt = conexionBBDD.prepareStatement(
+                    "UPDATE riegos SET estado = 'INTERRUMPIDO', fin = datetime('now', 'localtime') WHERE estado = 'REGANDO'")) {
                 pstmt.executeUpdate();
             }
 
@@ -164,15 +173,8 @@ public final class GestorCentral {
         String peticion = partes[0].trim();
 
         switch (peticion) {
-            case "REGISTRO": {
-                // REGISTRO#IDWS#UBICACION -> Autenticar que la WS esté registrada en la BD
-                if (partes.length >= 2) {
-                    String idWS = partes[1].trim();
-                    String ubicacion = (partes.length >= 3) ? partes[2].trim() : "";
-                    esvalido = autenticarYConectarEstacion(idWS, ubicacion);
-                }
-                break;
-            }
+            // REGISTRO#id#ubicacion (R1) ya no existe: sin token cualquiera podría hacerse pasar por una WS.
+            // Ahora la única entrada es AUTH#id#token (#16), y llega a "default" -> <NACK>.
             case "PING": {
                 esvalido = true;
                 break;
@@ -235,20 +237,27 @@ public final class GestorCentral {
                 }
                 break;
             }
-            case "ACTIVAR":
-            case "FIN_FUGA": {
+            case "ACTIVAR": {
+                // Activar a mano (consola o API): levanta un bloqueo de Central
                 if (partes.length == 2) {
-                    String idWS = partes[1].trim();
-                    // esvalido = actualizarEstado(idWS, "DISPONIBLE");
-                    esvalido = cambiarEstado(idWS, "DISPONIBLE", null);
+                    esvalido = cambiarEstado(partes[1].trim(), "DISPONIBLE", "CENTRAL");
+                }
+                break;
+            }
+            case "FIN_FUGA": {
+                // Automático: si estaba bloqueada o revocada antes de la fuga, vuelve a eso
+                if (partes.length == 2) {
+                    esvalido = cambiarEstado(partes[1].trim(), "DISPONIBLE", null);
                 }
                 break;
             }
             case "AUTH": {
-                if(partes.length == 3) {
+                // AUTH#id#token (automático: arranque o reconexión) o AUTH#id#token#MANUAL (opción 3 del Monitor)
+                if (partes.length == 3 || partes.length == 4) {
                     String idWS = partes[1].trim();
                     String token = partes[2].trim();
-                    return autenticarConToken(idWS, token);
+                    boolean manual = partes.length == 4 && "MANUAL".equals(partes[3].trim());
+                    return autenticarConToken(idWS, token, manual);
                 }
                 return "<NACK>#FORMATO";
             }
@@ -264,27 +273,6 @@ public final class GestorCentral {
         } else {
             return "<NACK>";
         }
-    }
-
-    public synchronized boolean autenticarYConectarEstacion(String idWS, String ubicacion) {
-        String sqlCheck = "SELECT ubicacion FROM estaciones WHERE idWS = ?";
-        try (PreparedStatement psCheck = conexionBBDD.prepareStatement(sqlCheck)) {
-            psCheck.setString(1, idWS);
-            try (ResultSet rs = psCheck.executeQuery()) {
-                if (!rs.next()) {
-                    System.out.println("\n[CENTRAL - SEGURIDAD] Registro DENEGADO (<NACK>): La estación '" + idWS + "' NO está registrada en la base de datos.");
-                    return false;
-                }
-            }
-        } catch (SQLException e) {
-            System.out.println("Error al autenticar estación: " + e.getMessage());
-            return false;
-        }
-
-        // Si ya consta fuera de servicio, se queda así. Si no, DISPONIBLE; y cambiarEstado
-        // la deja en FS (CLIMA) si hay una alerta de clima activa para ella (#23).
-        if (FS.equals(leerCampo(idWS, "estado"))) return true;
-        return cambiarEstado(idWS, "DISPONIBLE", null);
     }
 
     public synchronized List<String> obtenerIdsEstaciones() {
@@ -338,78 +326,148 @@ public final class GestorCentral {
     private static final String FS = "FUERA_DE_SERVICIO";
 
     /**
-     * Punto único de cambio de estado (D9). Motivos de FUERA_DE_SERVICIO: CENTRAL, CLIMA, REVOCADA.
+     * Punto único de cambio de estado (D9).
      *
-     * Reglas del clima (#23):
-     *  - Alerta (FS, CLIMA) con la WS regando: no se corta el riego; se apunta pendiente_parada.
-     *  - Alerta sobre una WS ya fuera de servicio por otro motivo: se queda con su motivo.
-     *  - Cualquier vuelta a DISPONIBLE (fin de riego, fin de fuga, reconexión) con alerta activa
-     *    o parada pendiente acaba en FS (CLIMA).
-     *  - Fin de alerta (DISPONIBLE, CLIMA): solo reactiva si el motivo era CLIMA.
-     *  - Activar a mano con alerta activa: se quita el bloqueo manual, pero sigue fuera por CLIMA.
+     * Las causas de FUERA_DE_SERVICIO se guardan cada una en su columna y no se pisan entre sí:
+     *   bloqueo_central  lo pone y lo quita Central a mano (BLOQUEAR / ACTIVAR)
+     *   revocada         lo pone REVOCAR y solo lo quita una re-autenticación MANUAL desde el Monitor
+     *   alerta_clima     lo ponen y quitan las alertas de WM_W (pendiente_parada si llegó durante un riego)
+     * Cuando la WS debería estar DISPONIBLE, se mira en ese orden: si alguna causa sigue activa queda
+     * FUERA_DE_SERVICIO con motivo_fs = CENTRAL, REVOCADA o CLIMA. motivo_fs es solo lo que se enseña.
+     *
+     * Llamadas:
+     *   (id, FUERA_DE_SERVICIO, CENTRAL | REVOCADA | CLIMA)  activa esa causa
+     *   (id, DISPONIBLE, CENTRAL)   ACTIVAR a mano: quita el bloqueo de Central
+     *   (id, DISPONIBLE, CLIMA)     fin de la alerta de clima
+     *   (id, DISPONIBLE, AUTH)      la WS se ha autenticado (si estaba regando o en fuga, sigue igual)
+     *   (id, DISPONIBLE, null)      fin de riego o de fuga
+     *   (id, DESCONECTADA | FUGA, null)
+     * Quitar una causa nunca saca a la WS de REGANDO, FUGA o DESCONECTADA: eso solo lo hacen los hechos reales.
      */
     public synchronized boolean cambiarEstado(String idWS, String nuevo, String motivo) {
-        String actual, motivoActual;
-        boolean alerta, pendiente;
-        String select = "SELECT estado, motivo_fs, alerta_clima, pendiente_parada FROM estaciones WHERE idWS = ?";
-        try (PreparedStatement ps = conexionBBDD.prepareStatement(select)) {
+        String actual;
+        try (PreparedStatement ps = conexionBBDD.prepareStatement("SELECT estado FROM estaciones WHERE idWS = ?")) {
             ps.setString(1, idWS);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) return false;
                 actual = rs.getString("estado");
-                motivoActual = rs.getString("motivo_fs");
-                alerta = rs.getInt("alerta_clima") == 1;
-                pendiente = rs.getInt("pendiente_parada") == 1;
-            }
-
-            boolean porClima = "CLIMA".equals(motivo);
-
-            if (FS.equals(nuevo) && porClima) {
-                if ("REGANDO".equals(actual)) {
-                    try (PreparedStatement up = conexionBBDD.prepareStatement("UPDATE estaciones SET pendiente_parada = 1 WHERE idWS = ?")) {
-                        up.setString(1, idWS);
-                        return up.executeUpdate() > 0;
-                    }
-                }
-                if (FS.equals(actual) && motivoActual != null && !"CLIMA".equals(motivoActual)) {
-                    return true;   // ya está fuera de servicio por CENTRAL o REVOCADA: no se pisa el motivo
-                }
-            }
-
-            if ("DISPONIBLE".equals(nuevo)) {
-                if (FS.equals(actual)) {
-                    if (porClima) {
-                        if (!"CLIMA".equals(motivoActual)) return false;      // bloqueada a mano: el clima no la reactiva
-                    } else if (alerta) {
-                        if ("CLIMA".equals(motivoActual)) return false;       // a mano no se salta una alerta de clima
-                        nuevo = FS;
-                        motivo = "CLIMA";
-                    }
-                } else if (alerta || pendiente) {
-                    nuevo = FS;
-                    motivo = "CLIMA";
-                }
-            }
-
-            // Al salir de REGANDO se limpia el riego (operario, duración) y la parada pendiente
-            String sqlUpd = "UPDATE estaciones SET estado = ?, motivo_fs = ?, pendiente_parada = 0, "
-                          + "idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
-            try (PreparedStatement up = conexionBBDD.prepareStatement(sqlUpd)) {
-                up.setString(1, nuevo);
-                if (FS.equals(nuevo)) {
-                    up.setString(2, motivo);
-                } else if ("DISPONIBLE".equals(nuevo)) {
-                    up.setNull(2, Types.VARCHAR);
-                } else {
-                    up.setString(2, motivoActual);
-                }
-                up.setString(3, idWS);
-                return up.executeUpdate() > 0;
             }
         } catch (SQLException e) {
             System.out.println("ERROR en cambiarEstado: " + e.getMessage());
             return false;
         }
+        boolean regando = "REGANDO".equals(actual);
+        boolean fueraDeServicio = FS.equals(actual);
+
+        if (FS.equals(nuevo)) {
+            if ("CLIMA".equals(motivo)) {
+                actualizar("UPDATE estaciones SET alerta_clima = 1 WHERE idWS = ?", idWS);
+                if (regando) {
+                    // #23: no se corta el riego; se aplicará al terminar
+                    return actualizar("UPDATE estaciones SET pendiente_parada = 1 WHERE idWS = ?", idWS);
+                }
+            } else if ("REVOCADA".equals(motivo)) {
+                actualizar("UPDATE estaciones SET revocada = 1 WHERE idWS = ?", idWS);
+            } else {
+                actualizar("UPDATE estaciones SET bloqueo_central = 1 WHERE idWS = ?", idWS);
+            }
+            if ("DESCONECTADA".equals(actual) || "FUGA".equals(actual)) {
+                return true;   // queda apuntado; se aplicará cuando la WS vuelva a estar operativa
+            }
+            return aplicar(idWS, regando);
+        }
+
+        if ("DISPONIBLE".equals(nuevo)) {
+            if ("CENTRAL".equals(motivo)) {
+                actualizar("UPDATE estaciones SET bloqueo_central = 0 WHERE idWS = ?", idWS);
+                return !fueraDeServicio || aplicar(idWS, false);
+            }
+            if ("CLIMA".equals(motivo)) {
+                actualizar("UPDATE estaciones SET alerta_clima = 0, pendiente_parada = 0 WHERE idWS = ?", idWS);
+                return !fueraDeServicio || aplicar(idWS, false);
+            }
+            if ("AUTH".equals(motivo) && (regando || "FUGA".equals(actual))) {
+                return true;   // reconexión durante un riego o una fuga: el estado real no cambia
+            }
+            return aplicar(idWS, regando);   // fin de riego, fin de fuga o autenticación
+        }
+
+        // DESCONECTADA, FUGA (o cualquier otro estado real): se pone tal cual; las causas de FS se conservan
+        if (regando && !"REGANDO".equals(nuevo)) {
+            cerrarRiego(idWS);
+        }
+        String sql = "UPDATE estaciones SET estado = ?, pendiente_parada = 0, idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
+        try (PreparedStatement up = conexionBBDD.prepareStatement(sql)) {
+            up.setString(1, nuevo);
+            up.setString(2, idWS);
+            return up.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.out.println("ERROR en cambiarEstado: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * La WS debería estar DISPONIBLE: la deja así o FUERA_DE_SERVICIO por la primera causa activa
+     * (CENTRAL, después REVOCADA, después CLIMA). Si venía de un riego, lo cierra.
+     */
+    private boolean aplicar(String idWS, boolean veniaDeRiego) {
+        String motivo = null;
+        String sel = "SELECT bloqueo_central, revocada, alerta_clima, pendiente_parada FROM estaciones WHERE idWS = ?";
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(sel)) {
+            ps.setString(1, idWS);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return false;
+                if (rs.getInt("bloqueo_central") == 1) motivo = "CENTRAL";
+                else if (rs.getInt("revocada") == 1) motivo = "REVOCADA";
+                else if (rs.getInt("alerta_clima") == 1 || rs.getInt("pendiente_parada") == 1) motivo = "CLIMA";
+            }
+        } catch (SQLException e) {
+            System.out.println("ERROR al leer las causas de FS: " + e.getMessage());
+            return false;
+        }
+        if (veniaDeRiego) {
+            cerrarRiego(idWS);
+        }
+        String sql = "UPDATE estaciones SET estado = ?, motivo_fs = ?, pendiente_parada = 0, "
+                   + "idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
+        try (PreparedStatement up = conexionBBDD.prepareStatement(sql)) {
+            up.setString(1, motivo == null ? "DISPONIBLE" : FS);
+            up.setString(2, motivo);
+            up.setString(3, idWS);
+            return up.executeUpdate() > 0;
+        } catch (SQLException e) {
+            System.out.println("ERROR al aplicar el estado: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private void cerrarRiego(String idWS) {
+        try (PreparedStatement ps = conexionBBDD.prepareStatement(
+                "UPDATE riegos SET fin = datetime('now', 'localtime'), estado = 'FINALIZADO' WHERE idWS = ? AND estado = 'REGANDO'")) {
+            ps.setString(1, idWS);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.out.println("ERROR al cerrar el riego: " + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ Claves AES (#16, #19, #20)
+
+    /** Clave AES de la WS (Base64) o null si no está autenticada o se le revocó. */
+    public synchronized String obtenerClaveAES(String idWS) {
+        return leerCampo(idWS, "clave_aes");
+    }
+
+    public synchronized boolean existeEstacion(String idWS) {
+        return idWS != null && leerCampo(idWS, "idWS") != null;
+    }
+
+    /** D7: borra la clave y deja la WS FUERA_DE_SERVICIO (REVOCADA). Quien la llama ya ha parado el riego. */
+    public synchronized boolean revocarClave(String idWS) {
+        if (!existeEstacion(idWS)) return false;
+        actualizar("UPDATE estaciones SET clave_aes = NULL WHERE idWS = ?", idWS);
+        return cambiarEstado(idWS, FS, "REVOCADA");
     }
 
     // ------------------------------------------------------------------ Alertas de clima (#23)
@@ -424,30 +482,21 @@ public final class GestorCentral {
     public synchronized String aplicarAlertaClima(String idWS) {
         String antes = leerCampo(idWS, "estado");
         if (antes == null) return "NO_EXISTE";
-        actualizar("UPDATE estaciones SET alerta_clima = 1 WHERE idWS = ?", idWS);
-        if ("REGANDO".equals(antes)) {
-            cambiarEstado(idWS, FS, "CLIMA");
-            return "PENDIENTE";
-        }
-        if ("DISPONIBLE".equals(antes)) {
-            cambiarEstado(idWS, FS, "CLIMA");
-            return FS;
-        }
+        cambiarEstado(idWS, FS, "CLIMA");
+        if ("REGANDO".equals(antes)) return "PENDIENTE";
+        if ("DISPONIBLE".equals(antes)) return FS;
         return "SIN_CAMBIO";
     }
 
     /**
      * Se cancela la alerta de clima. Devuelve NO_EXISTE, DISPONIBLE (se ha reactivado) o SIN_CAMBIO
-     * (no estaba fuera de servicio por el clima: por ejemplo, bloqueada a mano).
+     * (no estaba fuera de servicio solo por el clima: por ejemplo, bloqueada a mano o revocada).
      */
     public synchronized String cancelarAlertaClima(String idWS) {
         String antes = leerCampo(idWS, "estado");
         if (antes == null) return "NO_EXISTE";
-        actualizar("UPDATE estaciones SET alerta_clima = 0, pendiente_parada = 0 WHERE idWS = ?", idWS);
-        if (FS.equals(antes) && cambiarEstado(idWS, "DISPONIBLE", "CLIMA")) {
-            return "DISPONIBLE";
-        }
-        return "SIN_CAMBIO";
+        cambiarEstado(idWS, "DISPONIBLE", "CLIMA");
+        return (FS.equals(antes) && "DISPONIBLE".equals(leerCampo(idWS, "estado"))) ? "DISPONIBLE" : "SIN_CAMBIO";
     }
 
     /** Motivo por el que la WS está fuera de servicio (CENTRAL, CLIMA, REVOCADA) o null. */
@@ -558,6 +607,15 @@ public final class GestorCentral {
                 pstmt.setInt(2, duracion);
                 pstmt.setString(3, idWS);
                 int filasAfectadas = pstmt.executeUpdate();
+                if (filasAfectadas > 0) {
+                    try (PreparedStatement ins = conexionBBDD.prepareStatement(
+                            "INSERT INTO riegos (idWS, idFO, inicio, duracion, estado) VALUES (?, ?, datetime('now', 'localtime'), ?, 'REGANDO')")) {
+                        ins.setString(1, idWS);
+                        ins.setString(2, idFO);
+                        ins.setInt(3, duracion);
+                        ins.executeUpdate();
+                    }
+                }
                 return filasAfectadas > 0;
             } catch (SQLException e) {
                 System.out.println("ERROR al autorizar riego: " + e.getMessage());
@@ -637,7 +695,7 @@ public final class GestorCentral {
 
     public synchronized List<Map<String, Object>> obtenerAuditoria(int limit) {
         List<Map<String, Object>> lista = new ArrayList<>();
-        String sql = "SELECT id, timestamp, origen_ip, accion, detalle FROM auditoria ORDER BY id DESC LIMIT ?";
+        String sql = "SELECT id, timestamp, actor, origen_ip, accion, detalle, resultado FROM auditoria ORDER BY id DESC LIMIT ?";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
             ps.setInt(1, limit);
             try (ResultSet rs = ps.executeQuery()) {
@@ -648,6 +706,8 @@ public final class GestorCentral {
                     mapa.put("origen_ip", rs.getString("origen_ip"));
                     mapa.put("accion", rs.getString("accion"));
                     mapa.put("detalle", rs.getString("detalle"));
+                    mapa.put("actor", rs.getString("actor"));
+                    mapa.put("resultado", rs.getString("resultado"));
                     lista.add(mapa);
                 }
             }
@@ -657,8 +717,12 @@ public final class GestorCentral {
         return lista;
     }
 
-    public synchronized String autenticarConToken(String idWS, String token) {
-        String sql = "SELECT cred_hash FROM estaciones WHERE idWS = ?";
+    /**
+     * AUTH (#16). manual = viene de la opción 3 del Monitor. Una WS revocada solo vuelve con un AUTH manual
+     * (D7): si el Monitor se reconecta solo, se le responde <NACK>#REVOCADA y no se le da clave.
+     */
+    public synchronized String autenticarConToken(String idWS, String token, boolean manual) {
+        String sql = "SELECT cred_hash, revocada FROM estaciones WHERE idWS = ?";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(sql)) {
             ps.setString(1, idWS);
             try (ResultSet rs = ps.executeQuery()) {
@@ -669,19 +733,21 @@ public final class GestorCentral {
                 if (!CredencialUtil.coincide(token, credHash)) {
                     return "<NACK>#CRED_INVALIDA";
                 }
+                if (rs.getInt("revocada") == 1 && !manual) {
+                    return "<NACK>#REVOCADA";
+                }
             }
-            // Generar clave AES-256 única para esta WS
-            javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance("AES");
-            kg.init(256);
-            String claveAes = java.util.Base64.getEncoder().encodeToString(kg.generateKey().getEncoded());
+            // Clave AES-256 nueva en cada autenticación (D5); la anterior deja de valer
+            String claveAes = CryptoUtil.generarClave();
 
-            String upd = "UPDATE estaciones SET clave_aes = ?, idFO = NULL, duracion = 0, fecha_inicio = NULL WHERE idWS = ?";
+            String upd = "UPDATE estaciones SET clave_aes = ?, revocada = 0 WHERE idWS = ?";
             try (PreparedStatement up = conexionBBDD.prepareStatement(upd)) {
                 up.setString(1, claveAes);
                 up.setString(2, idWS);
                 up.executeUpdate();
             }
-            cambiarEstado(idWS, "DISPONIBLE", null);
+            // Levanta la revocación (si era manual), pero no un bloqueo de Central ni una alerta de clima
+            cambiarEstado(idWS, "DISPONIBLE", "AUTH");
             return "<ACK>#" + claveAes;
         } catch (Exception e) {
             System.out.println("Error en autenticarConToken: " + e.getMessage());

@@ -16,7 +16,8 @@ COPY --from=builder /app/out/ ./
 # RUTA_BD debe apuntar al MISMO fichero que usa WM_Central (volumen compartido, decisión D2)
 ENV PUERTO_REGISTRY=8090 \
     RUTA_BD=/datos/watermanagement.db \
-    KEYSTORE=/certs/wm-keystore.p12
+    KEYSTORE=/certs/wm-keystore.p12 \
+    AUDIT_LOG=/datos/audit.log
 
 EXPOSE 8090
 
