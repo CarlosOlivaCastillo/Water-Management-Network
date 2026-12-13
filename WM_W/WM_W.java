@@ -31,7 +31,7 @@ public class WM_W {
             System.err.println("[WM_W] ERROR: Define la variable de entorno OPENWEATHER_API_KEY");
             System.exit(1);
         }
-        apiCentralUrl = env("API_CENTRAL_URL", "localhost:8081").replaceAll("/+$", "");
+        apiCentralUrl = env("API_CENTRAL_URL", "http://localhost:8081").replaceAll("/+$", "");
         rutaCiudades = env("CIUDADES_FILE", "WM_W/ciudades.txt");
         cargarCiudades();
 

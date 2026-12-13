@@ -42,8 +42,10 @@ services:
       IP_KAFKA: broker
       PUERTO_KAFKA: 29092
       RUTA_BD: /datos/watermanagement.db
+      KEYSTORE_PASS: ${KEYSTORE_PASS:-watermanagement}
     volumes:
       - bd_central:/datos   # misma BD que wm_registry (D2)
+      - ./certs/wm-keystore.p12:/certs/wm-keystore.p12:ro   # socket TLS con los Monitores (#16)
     depends_on:
       - broker
     restart: unless-stopped
@@ -83,6 +85,32 @@ services:
     environment:
       PUERTO_FRONT: 3000
       API_CENTRAL_URL: http://central:8081
+    depends_on:
+      - central
+    restart: unless-stopped
+
+  # ==========================================
+  # WM_W (Weather Control Office, #24): consulta OpenWeather y avisa a API_Central
+  # Necesita la API key (NO va en el repo):
+  #   OPENWEATHER_API_KEY=xxxx docker compose --profile clima up -d wm_w
+  #   docker attach wm_w   -> menú (cambiar ciudad en caliente). Salir sin pararlo: Ctrl+P, Ctrl+Q
+  # ==========================================
+  wm_w:
+    image: wm-w:latest
+    build:
+      context: .
+      dockerfile: WM_W/Dockerfile
+    container_name: wm_w
+    profiles:
+      - clima
+    stdin_open: true
+    tty: true
+    environment:
+      OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY:-}
+      API_CENTRAL_URL: http://central:8081
+      CIUDADES_FILE: /app/WM_W/ciudades.txt
+    volumes:
+      - ./WM_W/ciudades.txt:/app/WM_W/ciudades.txt
     depends_on:
       - central
     restart: unless-stopped

@@ -37,6 +37,8 @@ public class WM_Central {
     private static final ConcurrentHashMap<String, Double> volumenActual = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> ultimoResultadoFO = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> ultimoOperarioFuga = new ConcurrentHashMap<>();
+    // Última IP vista de cada emisor Kafka (cabecera "ip", #5): la usa la auditoría de las órdenes encoladas
+    private static final ConcurrentHashMap<String, String> ultimaIp = new ConcurrentHashMap<>();
 
     static {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "off");
@@ -107,31 +109,31 @@ public class WM_Central {
                         System.out.print("Duración en segundos (0 = indefinido): ");
                         durStr = scanner.nextLine().trim();
                     }
-                    procesarPeticionFO("START_RIEGO#" + idWS + "#CENTRAL#" + durStr);
+                    procesarPeticionFO("START_RIEGO#" + idWS + "#CENTRAL#" + durStr, "consola");
+                } else if (cmdBase.equals("8") || cmdBase.equals("REVOCAR")) {
+                    String idWS = (tokens.length >= 2) ? tokens[1].trim() : "";
+                    if (idWS.isEmpty()) {
+                        System.out.print("ID de la estación cuya clave quieres revocar (ej. WS_01): ");
+                        idWS = scanner.nextLine().trim();
+                    }
+                    revocarClave(idWS, "CENTRAL", "consola");
                 } else if (cmdBase.equals("3") || cmdBase.equals("BLOQUEAR")) {
                     String idWS = (tokens.length >= 2) ? tokens[1].trim() : "";
                     if (idWS.isEmpty()) {
                         System.out.print("ID de estación a bloquear (ej. WS_01 o ALL para todas): ");
                         idWS = scanner.nextLine().trim();
                     }
-                    bloquearEstacion(idWS);
+                    bloquearEstacion(idWS, "CENTRAL", "consola");
                 } else if (cmdBase.equals("4") || cmdBase.equals("ACTIVAR")) {
                     String idWS = (tokens.length >= 2) ? tokens[1].trim() : "";
                     if (idWS.isEmpty()) {
                         System.out.print("ID de estación a activar (ej. WS_01 o ALL para todas): ");
                         idWS = scanner.nextLine().trim();
                     }
-                    activarEstacion(idWS);
-                }else if(cmdBase.equals("8") || cmdBase.equals("REVOCAR")){
-                    String idWS = (tokens.length > 1) ? tokens[1].trim() : "";
-                    if (idWS.isEmpty()) {
-                        System.out.print("ID de estación a revocar (ej. WS_01): ");
-                        idWS = scanner.nextLine().trim();
-                    }
-                    revocarEstacion(idWS);
+                    activarEstacion(idWS, "CENTRAL", "consola");
                 } else if (cmdBase.equals("PARAR") || cmdBase.equals("STOP")) {
                     String idWS = (tokens.length >= 2) ? tokens[1].trim() : "ALL";
-                    procesarPeticionFO("STOP_RIEGO#" + idWS + "#CENTRAL");
+                    procesarPeticionFO("STOP_RIEGO#" + idWS + "#CENTRAL", "consola");
                 } else if (cmdBase.equals("5") || cmdBase.equals("MENU") || cmdBase.equals("AYUDA")) {
                     mostrarMenu();
                 } else if (cmdBase.equals("6") || cmdBase.equals("LIMPIAR")) {
@@ -218,12 +220,28 @@ public class WM_Central {
                         }
                         // Quién y desde dónde (#5): clave = emisor (idFO o idWS), cabecera "ip" = su IP
                         String ipOrigen = leerIpOrigen(record);
-                        System.out.println("[KAFKA <- " + record.key() + " @ " + ipOrigen + "] " + mensaje);
+                        String emisor = record.key();
+                        if (emisor != null) ultimaIp.put(emisor, ipOrigen);
+
+                        // #19: lo que manda una WS va cifrado con su clave. Lo del FO, en claro (no tiene clave).
+                        if (GestorCentral.getInstance().existeEstacion(emisor)) {
+                            mensaje = descifrarDeEstacion(emisor, mensaje, ipOrigen, TOPIC_PETICIONES_FO);
+                            if (mensaje == null) continue;
+                            // Una WS solo pide sobre sí misma, de una en una (los lotes con ';' son cosa del FO)
+                            String[] p = mensaje.split("#");
+                            if (mensaje.contains(";") || p.length < 2 || !emisor.equals(p[1].trim())) {
+                                AuditLog.registrar(emisor, ipOrigen, AuditLog.ERROR, "Petición de la WS no permitida (otra estación o lote): " + mensaje, AuditLog.DENEGADO);
+                                continue;
+                            }
+                            System.out.println("[KAFKA <- " + emisor + " @ " + ipOrigen + "] (descifrado) " + mensaje);
+                        } else {
+                            System.out.println("[KAFKA <- " + emisor + " @ " + ipOrigen + "] " + mensaje);
+                        }
                         String[] ordenes = mensaje.split(";");
                         if (ordenes.length > 1) {
-                            encolarDoc(ordenes, record.key());
+                            encolarDoc(ordenes, emisor);
                         } else {
-                            procesarPeticionFO(ordenes[0].trim());
+                            procesarPeticionFO(ordenes[0].trim(), ipOrigen, emisor);
                         }
                     }
                 }
@@ -242,6 +260,29 @@ public class WM_Central {
     }
 
     // IP del emisor que viene en la cabecera "ip" del mensaje Kafka (#5). La usará la auditoría (#27).
+    /**
+     * #19: descifra un mensaje Kafka de una WS con SU clave. Si no tiene clave, no viene cifrado o no se puede
+     * descifrar, se descarta y queda en la auditoría (MSG_NO_DESCIFRABLE). Devuelve el texto o null.
+     */
+    private static String descifrarDeEstacion(String idWS, String valor, String ip, String topic) {
+        String clave = GestorCentral.getInstance().obtenerClaveAES(idWS);
+        String motivo = null;
+        if (clave == null) {
+            motivo = "la WS no tiene clave (sin autenticar o revocada)";
+        } else if (!CryptoUtil.esCifrado(valor)) {
+            motivo = "llegó en claro";
+        } else {
+            try {
+                return CryptoUtil.descifrar(clave, valor);
+            } catch (Exception e) {
+                motivo = "no se puede descifrar con la clave de la WS";
+            }
+        }
+        System.out.println("[KAFKA] Mensaje de " + idWS + " en '" + topic + "' DESCARTADO: " + motivo);
+        AuditLog.registrar(idWS, ip, AuditLog.MSG_NO_DESCIFRABLE, "Kafka '" + topic + "': " + motivo, AuditLog.DENEGADO);
+        return null;
+    }
+
     private static String leerIpOrigen(ConsumerRecord<String, String> record) {
         org.apache.kafka.common.header.Header h = record.headers().lastHeader(RedUtil.CABECERA_IP);
         return (h != null) ? new String(h.value(), java.nio.charset.StandardCharsets.UTF_8) : "desconocida";
@@ -271,7 +312,7 @@ public class WM_Central {
         Queue<String> cola = colasFO.get(idFO);
         if (cola != null && !cola.isEmpty()) {
             String peticion = cola.poll();
-            procesarPeticionFO(peticion);
+            procesarPeticionFO(peticion, ultimaIp.get(idFO));
         } else {
             colasFO.remove(idFO);
         }
@@ -302,7 +343,17 @@ public class WM_Central {
                 while (ejecutando) {
                     ConsumerRecords<String, String> records = consumidorTelemetria.poll(Duration.ofMillis(1000));
                     for (ConsumerRecord<String, String> record : records) {
-                        procesarTramaTelemetria(record.value());
+                        // #19: la telemetría viene cifrada con la clave de la WS (clave Kafka = idWS, en claro)
+                        String idWS = record.key();
+                        if (idWS == null || record.value() == null) continue;
+                        String trama = descifrarDeEstacion(idWS, record.value(), leerIpOrigen(record), TOPIC_TELEMETRIA);
+                        if (trama == null) continue;
+                        String[] p = trama.split("#");
+                        if (p.length < 2 || !idWS.equals(p[1].trim())) {
+                            AuditLog.registrar(idWS, leerIpOrigen(record), AuditLog.ERROR, "Telemetría con otro idWS dentro: " + trama, AuditLog.DENEGADO);
+                            continue;
+                        }
+                        procesarTramaTelemetria(trama);
                     }
                 }
             } catch (Exception e) {
@@ -342,6 +393,18 @@ public class WM_Central {
     }
 
     private static void procesarPeticionFO(String mensaje) {
+        procesarPeticionFO(mensaje, null);
+    }
+
+    private static void procesarPeticionFO(String mensaje, String ip) {
+        procesarPeticionFO(mensaje, ip, null);
+    }
+
+    /**
+     * ip = desde dónde llega la orden (cabecera Kafka, IP del cliente de la API o "consola");
+     * actor = quién la da (FO, WS, API...). Si es null se deduce del mensaje. Los dos van a la auditoría.
+     */
+    private static void procesarPeticionFO(String mensaje, String ip, String actor) {
         if (mensaje == null) return;
         String[] partes = mensaje.split("#");
         if (partes.length < 2) return;
@@ -354,7 +417,7 @@ public class WM_Central {
             String durStr = partes[3].trim();
             if (idWS.equalsIgnoreCase("ALL")) {
                 for (String estId : GestorCentral.getInstance().obtenerIdsEstaciones()) {
-                    procesarPeticionFO("START_RIEGO#" + estId + "#" + idFO + "#" + durStr);
+                    procesarPeticionFO("START_RIEGO#" + estId + "#" + idFO + "#" + durStr, ip, actor);
                 }
                 return;
             }
@@ -367,6 +430,7 @@ public class WM_Central {
                     enviarEngine("INICIAR_RIEGO#" + idWS + "#" + duracion, idWS);
                     enviarFO(idWS, idFO, "ACK#" + idWS);
                     ApiCentral.registrarEvento("Riego autorizado en " + idWS + " para operario " + idFO + " (" + duracion + "s)");
+                    AuditLog.registrar(actor != null ? actor : idFO, ip, AuditLog.RIEGO_INI, "Riego en " + idWS + " (" + duracion + " s, operario " + idFO + ")", AuditLog.OK);
 
                     if (duracion > 0) {
                         tiempoRiego(idWS, idFO, duracion);
@@ -376,6 +440,7 @@ public class WM_Central {
                 } else {
                     System.out.println("\n[CENTRAL] Riego rechazado para " + idWS + " (solicitado por " + idFO + ")");
                     ApiCentral.registrarEvento("Riego denegado en " + idWS + " para operario " + idFO);
+                    AuditLog.registrar(actor != null ? actor : idFO, ip, AuditLog.RIEGO_INI, "Riego en " + idWS + " rechazado (no disponible u operario no válido)", AuditLog.DENEGADO);
                     enviarFO(idWS, idFO, "NACK#" + idWS);
                     espera(idFO);
                 }
@@ -388,7 +453,7 @@ public class WM_Central {
             if (idWS.equalsIgnoreCase("ALL")) {
                 for (String estId : GestorCentral.getInstance().obtenerIdsEstaciones()) {
                     if (GestorCentral.getInstance().estaRegando(estId)) {
-                        procesarPeticionFO("STOP_RIEGO#" + estId + (idFOParam != null ? "#" + idFOParam : ""));
+                        procesarPeticionFO("STOP_RIEGO#" + estId + (idFOParam != null ? "#" + idFOParam : ""), ip, actor);
                     }
                 }
                 return;
@@ -403,6 +468,8 @@ public class WM_Central {
             caudalActual.put(idWS, 0.0);
             ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
             ApiCentral.registrarEvento("Riego finalizado en " + idWS + " (Total: " + litrosTotales + " L)");
+            String quienPara = (actor != null) ? actor : (idFOParam != null ? idFOParam : "CENTRAL");
+            AuditLog.registrar(quienPara, ip, AuditLog.RIEGO_FIN, "Parada de riego en " + idWS + " (operario " + idFO + ", " + litrosTotales + " L)", AuditLog.OK);
             avisarSiFueraPorClima(idWS);
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
@@ -430,6 +497,7 @@ public class WM_Central {
             caudalActual.put(idWS, 0.0);
             ApiCentral.actualizarTelemetria(idWS, 0.0, litrosTotales, System.currentTimeMillis());
             ApiCentral.registrarEvento("Fin temporizado de riego en " + idWS + " (Total: " + litrosTotales + " L)");
+            AuditLog.registrar("CENTRAL", "local", AuditLog.RIEGO_FIN, "Fin temporizado en " + idWS + " (operario " + idFO + ", " + litrosTotales + " L)", AuditLog.OK);
             avisarSiFueraPorClima(idWS);
             String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosTotales;
             ultimoResultadoFO.put(idFO, msgFin);
@@ -451,14 +519,58 @@ public class WM_Central {
     // PUNTO UNCIO DE ORDRE
     // Cualquier origen inicia o para riegos aquí
     public static boolean iniciarRiego(String idWS, String idFO, int duracion) {
-        procesarPeticionFO("START_RIEGO#"+ idWS + "#" + idFO + "#" + duracion);
+        return iniciarRiego(idWS, idFO, duracion, null);
+    }
+
+    public static boolean iniciarRiego(String idWS, String idFO, int duracion, String ip) {
+        procesarPeticionFO("START_RIEGO#"+ idWS + "#" + idFO + "#" + duracion, ip, "API");
         return GestorCentral.getInstance().estaRegando(idWS);
     }
 
     public static boolean pararRiego(String idWS) {
+        return pararRiego(idWS, null);
+    }
+
+    public static boolean pararRiego(String idWS, String ip) {
+        return pararRiego(idWS, "API", ip);
+    }
+
+    public static boolean pararRiego(String idWS, String actor, String ip) {
         if (!GestorCentral.getInstance().estaRegando(idWS)) return false;
-        procesarPeticionFO("STOP_RIEGO#" + idWS);
+        procesarPeticionFO("STOP_RIEGO#" + idWS, ip, actor);
         return true;
+    }
+
+    // ---------------------------------------------------------------- Revocación de claves (#20, D7)
+
+    /**
+     * Revoca la clave AES de una WS: si estaba regando se para primero (con la clave que aún tiene el Engine),
+     * después se borra la clave y la WS queda FUERA_DE_SERVICIO (REVOCADA). En su siguiente PING el Monitor
+     * recibirá <NACK>#REAUTH, pasará KEY_REVOKED al Engine y tendrá que re-autenticarse desde su menú.
+     */
+    public static boolean revocarClave(String idWS, String actor, String ip) {
+        GestorCentral g = GestorCentral.getInstance();
+        if (idWS == null || !g.existeEstacion(idWS)) {
+            System.out.println("[CENTRAL] No existe la estación " + idWS + ".");
+            return false;
+        }
+        if (g.obtenerClaveAES(idWS) == null) {
+            System.out.println("[CENTRAL] " + idWS + " no tiene clave que revocar (no está autenticada).");
+            AuditLog.registrar(actor, ip, AuditLog.REVOCAR, "Revocación de " + idWS + ": no tenía clave", AuditLog.DENEGADO);
+            return false;
+        }
+        boolean ok;
+        // Con el candado de GestorCentral: ningún riego puede empezar entre parar el actual y borrar la clave
+        synchronized (g) {
+            if (g.estaRegando(idWS)) {
+                pararRiego(idWS, actor, ip);   // PARAR_RIEGO sale cifrado con la clave que aún tiene el Engine
+            }
+            ok = g.revocarClave(idWS);
+        }
+        AuditLog.registrar(actor, ip, AuditLog.REVOCAR, "Clave AES de " + idWS + " revocada: FUERA DE SERVICIO (REVOCADA)", ok ? AuditLog.OK : AuditLog.ERROR);
+        ApiCentral.registrarEvento("🔑 Clave de " + idWS + " REVOCADA: fuera de servicio hasta que se re-autentique");
+        System.out.println("[CENTRAL] Clave de " + idWS + " revocada. Tendrá que re-autenticarse desde su Monitor.");
+        return ok;
     }
 
     // ---------------------------------------------------------------- Alertas de clima (#23)
@@ -468,7 +580,14 @@ public class WM_Central {
      * Devuelve NO_EXISTE, FUERA_DE_SERVICIO, PENDIENTE o SIN_CAMBIO (ver GestorCentral.aplicarAlertaClima).
      */
     public static String alertaClima(String idWS, String detalle) {
+        return alertaClima(idWS, detalle, null);
+    }
+
+    public static String alertaClima(String idWS, String detalle, String ip) {
         String resultado = GestorCentral.getInstance().aplicarAlertaClima(idWS);
+        if (!"NO_EXISTE".equals(resultado)) {
+            AuditLog.registrar("WM_W", ip, AuditLog.ALERTA_CLIMA, "Alerta de clima en " + idWS + (detalle != null ? " (" + detalle + ")" : "") + " -> " + resultado, AuditLog.OK);
+        }
         String extra = (detalle == null || detalle.isEmpty()) ? "" : " [" + detalle + "]";
         switch (resultado) {
             case "FUERA_DE_SERVICIO":
@@ -492,7 +611,14 @@ public class WM_Central {
 
     /** WM_W avisa de que el tiempo vuelve a ser bueno (DELETE /api/alertas/{id}). Devuelve NO_EXISTE, DISPONIBLE o SIN_CAMBIO. */
     public static String finAlertaClima(String idWS) {
+        return finAlertaClima(idWS, null);
+    }
+
+    public static String finAlertaClima(String idWS, String ip) {
         String resultado = GestorCentral.getInstance().cancelarAlertaClima(idWS);
+        if (!"NO_EXISTE".equals(resultado)) {
+            AuditLog.registrar("WM_W", ip, AuditLog.FIN_ALERTA, "Fin de la alerta de clima en " + idWS + " -> " + resultado, AuditLog.OK);
+        }
         if ("DISPONIBLE".equals(resultado)) {
             ApiCentral.registrarEvento("☀️ Fin de la alerta de clima en " + idWS + ": vuelve a DISPONIBLE");
         } else if ("SIN_CAMBIO".equals(resultado)) {
@@ -510,11 +636,15 @@ public class WM_Central {
     }
 
     public static void bloquearEstacion(String idWS) {
+        bloquearEstacion(idWS, "CENTRAL", "local");
+    }
+
+    public static void bloquearEstacion(String idWS, String actor, String ip) {
         if (idWS != null && idWS.equalsIgnoreCase("ALL")) {
             for (String info : GestorCentral.getInstance().obtenerEstaciones()) {
                 String[] p = info.split("#");
                 if (p.length >= 2 && !"DESCONECTADA".equalsIgnoreCase(p[1].trim())) {
-                    bloquearEstacion(p[0].trim());
+                    bloquearEstacion(p[0].trim(), actor, ip);
                 }
             }
             return;
@@ -525,6 +655,9 @@ public class WM_Central {
             cancelarTiempo(idWS);
             enviarEngine("PARAR_RIEGO#" + idWS, idWS);
             caudalActual.put(idWS, 0.0);
+            if (res.endsWith("#R")) {
+                AuditLog.registrar(actor, ip, AuditLog.RIEGO_FIN, "Riego en " + idWS + " cortado por bloqueo (operario " + operarioActivo + ")", AuditLog.OK);
+            }
             if (res.endsWith("#R") && operarioActivo != null) {
                 double litros = volumenActual.getOrDefault(idWS, 0.0);
                 String msgFin = "FIN_RIEGO#" + idWS + "#" + litros;
@@ -532,37 +665,64 @@ public class WM_Central {
                 enviarFO(idWS, operarioActivo, msgFin);
             }
             ApiCentral.registrarEvento("Central: Estación " + idWS + " BLOQUEADA (Out of Service)");
+            AuditLog.registrar(actor, ip, AuditLog.BLOQUEO, idWS + " puesta FUERA DE SERVICIO (CENTRAL)", AuditLog.OK);
             System.out.println("[CENTRAL] Estación " + idWS + " puesta en Out of Service (FUERA DE SERVICIO).");
         } else {
             System.out.println("[CENTRAL] No se pudo bloquear la estación " + idWS + ".");
+            AuditLog.registrar(actor, ip, AuditLog.BLOQUEO, "No se pudo bloquear " + idWS, AuditLog.ERROR);
         }
     }
 
     public static void activarEstacion(String idWS) {
+        activarEstacion(idWS, "CENTRAL", "local");
+    }
+
+    public static void activarEstacion(String idWS, String actor, String ip) {
         if (idWS != null && idWS.equalsIgnoreCase("ALL")) {
             for (String info : GestorCentral.getInstance().obtenerEstaciones()) {
                 String[] p = info.split("#");
                 if (p.length >= 2 && !"DESCONECTADA".equalsIgnoreCase(p[1].trim())) {
-                    activarEstacion(p[0].trim());
+                    activarEstacion(p[0].trim(), actor, ip);
                 }
             }
             return;
         }
         String res = GestorCentral.getInstance().procesarPeticion("ACTIVAR#" + idWS);
         if (res.startsWith("<ACK>")) {
-            ApiCentral.registrarEvento("Central: Estación " + idWS + " ACTIVADA (Available / Disponible)");
+            String motivo = GestorCentral.getInstance().obtenerMotivoFS(idWS);
+            ApiCentral.registrarEvento("Central: Estación " + idWS + (motivo == null ? " ACTIVADA (Disponible)" : " sigue FUERA DE SERVICIO (" + motivo + ")"));
+            AuditLog.registrar(actor, ip, AuditLog.ACTIVAR, idWS + (motivo == null ? " activada" : " sigue fuera de servicio por " + motivo), AuditLog.OK);
             System.out.println("[CENTRAL] Estación " + idWS + " activada (DISPONIBLE).");
         } else {
             System.out.println("[CENTRAL] No se pudo activar la estación " + idWS + ".");
+            AuditLog.registrar(actor, ip, AuditLog.ACTIVAR, "No se pudo activar " + idWS + " (revocada o con alerta de clima)", AuditLog.DENEGADO);
         }
     }
 
+    /**
+     * Único punto de envío de órdenes a los Engine (#4). #19: el valor va cifrado con la clave AES de esa WS
+     * (ENC#...); la clave del mensaje Kafka es el idWS, en claro, para que cada Engine sepa cuál es suya.
+     * Sin clave no se envía: un Engine sin autenticar no puede recibir órdenes.
+     */
     public static void enviarEngine(String com, String idWS) {
         if (productorKafka == null) return;
-        ProducerRecord<String, String> ticket = new ProducerRecord<>(TOPIC_ORDENES_ENGINE, idWS, com);
+        String clave = GestorCentral.getInstance().obtenerClaveAES(idWS);
+        if (clave == null) {
+            System.out.println("[KAFKA -> Engine] NO se envía " + com + ": " + idWS + " no tiene clave AES (sin autenticar o revocada)");
+            return;
+        }
+        String cifrado;
+        try {
+            cifrado = CryptoUtil.cifrar(clave, com);
+        } catch (Exception e) {
+            System.out.println("[KAFKA -> Engine] Error al cifrar la orden para " + idWS + ": " + e.getMessage());
+            AuditLog.registrar("CENTRAL", "local", AuditLog.ERROR, "No se pudo cifrar la orden " + com + " para " + idWS, AuditLog.ERROR);
+            return;
+        }
+        ProducerRecord<String, String> ticket = new ProducerRecord<>(TOPIC_ORDENES_ENGINE, idWS, cifrado);
         productorKafka.send(ticket, (metadata, exception) -> {
             if (exception == null) {
-                System.out.println("[KAFKA -> Engine] Enviado " + com + " a topic " + TOPIC_ORDENES_ENGINE);
+                System.out.println("[KAFKA -> Engine] Enviado " + com + " a topic " + TOPIC_ORDENES_ENGINE + " (cifrado AES-GCM)");
             } else {
                 System.out.println("[KAFKA] ERROR al enviar orden al Engine: " + exception.getMessage());
             }
@@ -591,6 +751,7 @@ public class WM_Central {
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
         ApiCentral.registrarEvento("🚨 ¡ALERTA! Fuga en " + idWS + ". Riego cortado (Volumen previo: " + litrosRegados + " L).");
+        AuditLog.registrar("CENTRAL", "local", AuditLog.RIEGO_FIN, "Riego en " + idWS + " cortado por fuga (operario " + idFO + ", " + litrosRegados + " L)", AuditLog.OK);
         if (idFO != null) {
             ultimoOperarioFuga.put(idWS, idFO);
             String msgFuga = "FUGA#" + idWS + "#" + litrosRegados;
@@ -608,6 +769,7 @@ public class WM_Central {
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
         ApiCentral.registrarEvento("⚠️ Monitor de " + idWS + " caído durante riego. Suministro detenido (" + litrosRegados + " L).");
+        AuditLog.registrar("CENTRAL", "local", AuditLog.RIEGO_FIN, "Riego en " + idWS + " parado por caída del Monitor (operario " + idFO + ", " + litrosRegados + " L)", AuditLog.OK);
         String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosRegados;
         ultimoResultadoFO.put(idFO, msgFin);
         enviarFO(idWS, idFO, msgFin);
@@ -660,8 +822,8 @@ public class WM_Central {
         System.out.println("  5 / menu        : Mostrar este menú de ayuda");
         System.out.println("  6 / limpiar     : Limpiar consola");
         System.out.println("  7 / salir       : Detener la Central y salir");
-        System.out.println("  8 / revocar   : Revocar clave AES (pasa a FS por REVOCADA)");
-        System.out.println("  🌐 Dashboard Web: http://localhost:8081/");
+        System.out.println("  8 / revocar     : Revocar la clave AES de una estación (tendrá que re-autenticarse)");
+        System.out.println("  🌐 Panel web (Front): http://localhost:3000/   API: http://localhost:8081/api/...");
         System.out.println("---------------------------------------");
     }
 

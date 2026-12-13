@@ -253,7 +253,8 @@
                     botones.push(`<button onclick="cambiarEstadoCentral('${id}', 'ACTIVAR')" class="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">Activar</button>`);
                 }
                 if (e.estado === 'FUGA') {
-                    botones.push(`<button onclick="cambiarEstadoCentral('${id}', 'ACTIVAR')" class="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold">Resolver avería</button>`);
+                    // La fuga se resuelve en la propia estación (su Engine vuelve a responder OK), no desde aquí
+                    botones.push(`<span class="flex-1 py-1.5 text-center text-rose-300 text-xs font-semibold">Avería: se resuelve en la estación</span>`);
                 }
                 if (e.estado !== 'DESCONECTADA') {
                     botones.push(`<button onclick="revocar('${id}')" class="py-1.5 px-3 bg-slate-700 hover:bg-violet-700 text-white rounded-lg text-xs font-bold" title="Anula la clave de la estación: tendrá que volver a autenticarse"><i class="fa-solid fa-key text-[10px] mr-1"></i>Revocar</button>`);
@@ -333,7 +334,9 @@
                 el.innerHTML = r.datos.map(o => {
                     if (typeof o === 'string') return fila('fa-user', 'text-slate-300', esc(o));
                     const ws = o.idWS || o.estacion;
-                    const detalle = [o.estado, ws ? 'en ' + ws : '', o.ip || ''].filter(Boolean).map(esc).join(' · ');
+                    const regando = ultimasEstaciones.filter(e => e.estado === 'REGANDO' && e.operador === (o.idFO || o.id)).map(e => e.idWS);
+                    const detalle = [o.nombre, o.estado, ws ? 'en ' + ws : '', regando.length ? 'regando ' + regando.join(', ') : '', o.ip || '']
+                        .filter(Boolean).map(esc).join(' · ');
                     return fila('fa-user', 'text-slate-300', `<b>${esc(o.idFO || o.id)}</b>${detalle ? ' — ' + detalle : ''}`);
                 }).join('') || fila('fa-user-slash', 'text-slate-500', 'Ningún operario activo.');
                 return;
@@ -350,8 +353,10 @@
             if (r && r.ok && Array.isArray(r.datos)) {
                 el.innerHTML = r.datos.map(c => {
                     const temp = c.temperatura ?? c.temp;
-                    const alerta = c.alerta === true || c.alerta === 1 || String(c.alerta).toUpperCase() === 'TRUE';
-                    const txt = `<b>${esc(c.ciudad)}</b>${temp !== undefined ? ' · ' + esc(temp) + ' °C' : ''}${alerta ? ' · <b>ALERTA</b>' : ' · sin alerta'}`;
+                    const a = c.alerta ?? c.alerta_clima ?? c.alertaClima;
+                    const alerta = a === true || a === 1 || String(a).toUpperCase() === 'TRUE';
+                    const quien = c.idWS ? `<b>${esc(c.idWS)}</b> · ${esc(c.ciudad) || '—'}` : `<b>${esc(c.ciudad)}</b>`;
+                    const txt = `${quien}${temp !== undefined ? ' · ' + esc(temp) + ' °C' : ''}${alerta ? ' · <b>ALERTA</b>' : ' · sin alerta'}`;
                     return fila(alerta ? 'fa-cloud-bolt' : 'fa-sun', alerta ? 'text-amber-300' : 'text-slate-300', txt);
                 }).join('') || fila('fa-sun', 'text-slate-500', 'Sin datos de clima todavía.');
                 return;
@@ -446,7 +451,7 @@
         function revocar(idWS) {
             if (!confirm(`¿Revocar la clave de ${idWS}? La estación quedará fuera de servicio hasta que se vuelva a autenticar desde su Monitor.`)) return;
             ordenar(API.estado, `idWS=${encodeURIComponent(idWS)}&accion=REVOCAR`,
-                'Central todavía no admite REVOCAR: llega con el cifrado y la revocación de claves (#20).');
+                'Central no ha podido revocar la clave (la estación no está autenticada).');
         }
 
         function paradaEmergencia() {

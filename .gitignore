@@ -10,3 +10,4 @@ cred_*.txt
 *.db-shm
 *.db-wal
 node_modules/
+audit.log
