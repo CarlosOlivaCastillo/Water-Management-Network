@@ -8,7 +8,7 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 * **Imágenes Oficiales Docker Hub (CI/CD):** `carlosolivaa/practica-aws:latest` / `carlosolivaa/wm-central:latest`
 * **Documentación de Entrega:**
   * 📄 [Memoria Técnica Completa (`docs/MEMORIA_PRACTICA2.md`)](docs/MEMORIA_PRACTICA2.md)
-  * 🤖 [Registro de Prompts de IA (`docs/PROMPTS_IA.md`)](docs/PROMPTS_IA.md)
+  * 🤖 [Registro de Prompts de IA (`prompts/PROMPTS_IA.md`)](docs/PROMPTS_IA.md)
 
 ---
 
