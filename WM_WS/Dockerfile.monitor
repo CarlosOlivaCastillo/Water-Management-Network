@@ -7,6 +7,7 @@ COPY WM_WS/WM_WS_M.java ./src/
 RUN javac --release 17 -encoding UTF-8 -d out common/*.java src/*.java
 
 FROM eclipse-temurin:17-jre-alpine
+ENV TZ=Europe/Madrid
 WORKDIR /app
 COPY --from=builder /app/out/ ./
 

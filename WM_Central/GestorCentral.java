@@ -158,12 +158,41 @@ public final class GestorCentral {
         try (PreparedStatement pstmt = conexionBBDD.prepareStatement(com)) {
             pstmt.setString(1, idFO);
             try (ResultSet rs = pstmt.executeQuery()) {
-                return rs.next();
+                if (rs.next()) return true;
             }
         } catch (SQLException e) {
             System.out.println("ERROR al validar operario: " + e.getMessage());
             return false;
         }
+        // Operario nuevo con formato FO_<n> (p. ej. FO_06): se da de alta solo, para poder lanzar tantos FO
+        // como hagan falta sin tocar la BD. Cualquier otro identificador se sigue rechazando.
+        if (!idFO.matches("FO_\\d{1,4}")) return false;
+        try (PreparedStatement ins = conexionBBDD.prepareStatement("INSERT OR IGNORE INTO operarios (idFO, nombre) VALUES (?, ?)")) {
+            ins.setString(1, idFO);
+            ins.setString(2, "Operario " + idFO);
+            ins.executeUpdate();
+            System.out.println("[CENTRAL] Operario nuevo dado de alta: " + idFO);
+            return true;
+        } catch (SQLException e) {
+            System.out.println("ERROR al dar de alta el operario " + idFO + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Por qué no se puede regar ahora en idWS (para el FO, la consola, el panel y la auditoría).
+     * Ej.: "WS WS_01 no disponible. WS fuera de servicio (CLIMA)" o "WS WS_02 no disponible: REGANDO".
+     */
+    public synchronized String motivoDenegacion(String idWS, String idFO) {
+        if (!validarOperario(idFO)) return "operario " + idFO + " no válido";
+        String estado = leerCampo(idWS, "estado");
+        if (estado == null) return "WS " + idWS + " no existe (no está dada de alta)";
+        if (FS.equals(estado)) {
+            String motivo = leerCampo(idWS, "motivo_fs");
+            return "WS " + idWS + " no disponible. WS fuera de servicio" + (motivo != null ? " (" + motivo + ")" : "");
+        }
+        if ("DISPONIBLE".equals(estado)) return "WS " + idWS + " no disponible en este momento";
+        return "WS " + idWS + " no disponible: " + estado;
     }
 
     public synchronized String procesarPeticion(String mensaje) {
@@ -663,7 +692,7 @@ public final class GestorCentral {
 
     public synchronized List<Map<String, Object>> obtenerOperarios() {
         List<Map<String, Object>> lista = new ArrayList<>();
-        String sql = "SELECT idFO, nombre FROM operarios";
+        String sql = "SELECT idFO, nombre FROM operarios WHERE idFO NOT IN ('WEB_PANEL', 'CENTRAL') ORDER BY idFO";
         try (PreparedStatement ps = conexionBBDD.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {

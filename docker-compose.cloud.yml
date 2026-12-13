@@ -20,6 +20,7 @@ services:
     ports:
       - "9092:9092"
     environment:
+      TZ: ${TZ:-Europe/Madrid}   # hora local en logs, auditoría y panel
       KAFKA_HEAP_OPTS: "-Xmx350M -Xms350M"
       KAFKA_CFG_NODE_ID: 0
       KAFKA_CFG_PROCESS_ROLES: controller,broker
@@ -52,6 +53,7 @@ services:
       - "8080:8080" # Sockets TCP (TLS) para Monitores WM_WS_M
       - "8081:8081" # API_Central (JSON). El panel está en el Front, puerto 3000
     environment:
+      TZ: ${TZ:-Europe/Madrid}   # hora local en logs, auditoría y panel
       PUERTO_CENTRAL: 8080
       IP_KAFKA: broker
       PUERTO_KAFKA: 29092
@@ -76,6 +78,7 @@ services:
     ports:
       - "8090:8090" # API REST del Registry (HTTPS)
     environment:
+      TZ: ${TZ:-Europe/Madrid}   # hora local en logs, auditoría y panel
       PUERTO_REGISTRY: 8090
       RUTA_BD: /datos/watermanagement.db
       KEYSTORE_PASS: ${KEYSTORE_PASS:-watermanagement}   # el mismo keystore que Central (antes no se le pasaba)
@@ -98,6 +101,7 @@ services:
     ports:
       - "3000:3000" # Panel web
     environment:
+      TZ: ${TZ:-Europe/Madrid}   # hora local en logs, auditoría y panel
       PUERTO_FRONT: 3000
       API_CENTRAL_URL: http://central:8081
       NODE_OPTIONS: "--max-old-space-size=128"

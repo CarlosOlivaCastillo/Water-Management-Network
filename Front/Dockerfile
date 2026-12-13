@@ -1,6 +1,7 @@
 # Front web (Node.js + Express). Construir desde la raíz del repo:
 #   docker build -f Front/Dockerfile -t wm-front .
 FROM node:20-alpine
+ENV TZ=Europe/Madrid
 WORKDIR /app
 COPY Front/package.json Front/package-lock.json ./
 RUN npm ci --omit=dev

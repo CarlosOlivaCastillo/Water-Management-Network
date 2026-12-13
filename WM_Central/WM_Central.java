@@ -613,10 +613,11 @@ public class WM_Central {
                         espera(idFO);
                     }
                 } else {
-                    System.out.println("\n[CENTRAL] Riego rechazado para " + idWS + " (solicitado por " + idFO + ")");
-                    ApiCentral.registrarEvento("Riego denegado en " + idWS + " para operario " + idFO);
-                    AuditLog.registrar(actor != null ? actor : idFO, ip, AuditLog.RIEGO_INI, "Riego en " + idWS + " rechazado (no disponible u operario no válido)", AuditLog.DENEGADO);
-                    enviarFO(idWS, idFO, "NACK#" + idWS);
+                    String motivo = GestorCentral.getInstance().motivoDenegacion(idWS, idFO).replace("#", " ");
+                    System.out.println("\n[CENTRAL] Riego rechazado para " + idWS + " (solicitado por " + idFO + "): " + motivo);
+                    ApiCentral.registrarEvento("⛔ Riego denegado a " + idFO + ": " + motivo);
+                    AuditLog.registrar(actor != null ? actor : idFO, ip, AuditLog.RIEGO_INI, "Riego en " + idWS + " rechazado: " + motivo, AuditLog.DENEGADO);
+                    enviarFO(idWS, idFO, "NACK#" + idWS + "#" + motivo);
                     espera(idFO);
                 }
             } catch (NumberFormatException e) {

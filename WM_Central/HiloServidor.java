@@ -171,6 +171,7 @@ class HiloServidor extends Thread {
                 String operario = (resp.length > 2) ? resp[2].trim() : null;
                 WM_Central.cortarAguaFuga(idWS, operario);
             } else {
+                System.out.println("\n[CENTRAL] ¡FUGA/AVERÍA! en " + idWS + ": estación en ROJO (no había riego en curso).");
                 ApiCentral.registrarEvento("¡ALERTA! Fuga reportada en estación " + idWS);
             }
         } else if ("FIN_FUGA".equals(accion)) {

@@ -42,6 +42,10 @@ public class WM_FO {
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, ipKafka + ":" + puertoKafka);
         props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
         props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, "org.apache.kafka.common.serialization.StringSerializer");
+        // Con Kafka caído el FO no se queda colgado: avisa en pocos segundos y sigue con el menú
+        props.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 5000);
+        props.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, 5000);
+        props.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, 15000);
         productor = new KafkaProducer<>(props);
 
         // Asegurar cierre limpio al terminar
@@ -218,6 +222,8 @@ public class WM_FO {
     // Todas las peticiones del FO salen por aquí (#5):
     //  - clave Kafka = idFO siempre (antes, en modo directo y STOP iba el idWS: bug)
     //  - cabecera "ip" con la IP de este FO, para la auditoría ("desde dónde")
+    private static volatile boolean kafkaCaido = false;   // para anunciar la vuelta de Kafka una sola vez
+
     private static void enviarKafka(String mensaje) {
         ProducerRecord<String, String> ticket = new ProducerRecord<>(TOPIC_PETICIONES_FO, idFO, mensaje);
         ticket.headers().add(RedUtil.CABECERA_IP, ipOrigen.getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -225,9 +231,14 @@ public class WM_FO {
             esperandoRespuesta = true;
             timestampUltimaPeticion = System.currentTimeMillis();
             productor.send(ticket).get(3, TimeUnit.SECONDS);
+            if (kafkaCaido) {
+                kafkaCaido = false;
+                System.out.println("[FO] Conexión con Kafka restablecida");
+            }
             System.out.println("[WM_FO -> Kafka] Petición enviada: " + mensaje);
         } catch (Exception e) {
             esperandoRespuesta = false;
+            kafkaCaido = true;
             System.out.println("[ERROR] Imposible conectar con WM_Central / Broker Kafka: " + e.getMessage());
         }
     }
@@ -346,7 +357,9 @@ public class WM_FO {
         if (res.equals("ACK")) {
             return "Riego AUTORIZADO en estación " + idWS + ". Abriendo electroválvula...";
         } else if (res.equals("NACK")) {
-            return "Riego DENEGADO en estación " + idWS + " (No disponible, ocupada o en avería).";
+            // Central manda el motivo real (p. ej. "WS WS_01 no disponible. WS fuera de servicio (CLIMA)")
+            return "Riego DENEGADO en estación " + idWS + " ("
+                    + (partes.length >= 3 && !partes[2].trim().isEmpty() ? partes[2].trim() : "No disponible, ocupada o en avería") + ").";
         } else if (res.equals("FUGA")) {
             return "¡ALERTA! FUGA detectada en estación " + idWS + ". Suministro cancelado inmediatamente (Volumen suministrado: " + litros + " litros).";
         } else {

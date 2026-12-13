@@ -8,6 +8,7 @@ COPY WM_FO/*.java ./src/
 RUN javac --release 17 -encoding UTF-8 -cp "lib/*" -d out common/*.java src/*.java
 
 FROM eclipse-temurin:17-jre-alpine
+ENV TZ=Europe/Madrid
 WORKDIR /app
 COPY lib/ ./lib/
 COPY --from=builder /app/out/ ./

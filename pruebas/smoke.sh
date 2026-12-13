@@ -279,6 +279,27 @@ echo 'FO_02:STOP_RIEGO#WS_02#FO_02' | kprod peticiones_riego; espera_estado WS_0
 check "FIN_RIEGO al dueño (FO_01)" "$([ "$(logs $T central 'FO (FO_01)] Respuesta enviada: FIN_RIEGO#WS_02')" -ge 1 ] && echo si)" si
 check "auditoría: quién pidió la parada" "$([ "$(auditoria | grep -o 'pedida por FO_02' | wc -l)" -ge 1 ] && echo si)" si
 
+echo "== Riego denegado con el estado real, FO nuevos y hora local"
+T=$(date -u +%FT%TZ)
+web "idWS=WS_02&accion=BLOQUEAR" estado >/dev/null; espera_estado WS_02 FUERA_DE_SERVICIO 10
+echo 'FO_01:START_RIEGO#WS_02#FO_01#5' | kprod peticiones_riego; sleep 4
+check "Central: 'WS no disponible. WS fuera de servicio'" "$([ "$(logs $T central 'WS WS_02 no disponible. WS fuera de servicio (CENTRAL)')" -ge 1 ] && echo si)" si
+check "el FO recibe el motivo real" "$([ "$(logs $T central 'Respuesta enviada: NACK#WS_02#WS WS_02 no disponible. WS fuera de servicio (CENTRAL)')" -ge 1 ] && echo si)" si
+check "auditoría con el estado" "$([ "$(auditoria | grep -c 'rechazado: WS WS_02 no disponible. WS fuera de servicio')" -ge 1 ] && echo si)" si
+web "idWS=WS_02&accion=ACTIVAR" estado >/dev/null; espera_estado WS_02 DISPONIBLE 10
+echo 'PEPE:START_RIEGO#WS_02#PEPE#3' | kprod peticiones_riego; sleep 3
+check "operario con id no válido rechazado" "$([ "$(logs $T central 'operario PEPE no válido')" -ge 1 ] && echo si)" si
+echo 'FO_06:START_RIEGO#WS_02#FO_06#3' | kprod peticiones_riego; espera_estado WS_02 REGANDO 10
+check "FO_06 (nuevo) puede regar" "$(estado WS_02)" REGANDO
+check "FO_06 dado de alta como operario" "$(curl -s localhost:8081/api/operarios | grep -c '"FO_06"')" 1
+check "/api/operarios sin WEB_PANEL ni CENTRAL" "$(curl -s localhost:8081/api/operarios | grep -c -e WEB_PANEL -e '"CENTRAL"')" 0
+espera_estado WS_02 DISPONIBLE 15
+check "hora de la auditoría = hora local (Europe/Madrid)" "$(auditoria | python3 -c '
+import json,sys,datetime,zoneinfo
+ts=json.load(sys.stdin)[0]["timestamp"]
+t=datetime.datetime.strptime(ts,"%Y-%m-%d %H:%M:%S").replace(tzinfo=zoneinfo.ZoneInfo("Europe/Madrid"))
+print("si" if abs((datetime.datetime.now(datetime.timezone.utc)-t).total_seconds())<120 else "no: "+ts)')" si
+
 echo "== B3 Tokens con caducidad y renovación"
 check "API: WS_01 tiene token" "$(campo WS_01 tieneToken)" true
 check "API: tokenExpira es un instante" "$(campo WS_01 tokenExpira | grep -c '^[0-9]\{13\}$')" 1
