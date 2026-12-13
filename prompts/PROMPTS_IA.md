@@ -42,7 +42,61 @@ En este documento se recogen, separados por cada integrante del grupo, las consu
 > *Objetivo (issue #3): 1) una sola copia de cada clase; 2) carpeta common/ con ProtocoloUtil, sin packages, compilando cada módulo con sus fuentes + common/*.java; 3) jars de terceros solo en lib/ y fuera lib/WaterManagement.jar; 4) build.sh y build.ps1 que compilen a out/<modulo> con javac --release 17 -encoding UTF-8 -cp "lib/*"; 5) un Dockerfile multi-stage JDK 17 → JRE 17 por módulo dentro de su carpeta, con la raíz como contexto, conservando ENV/EXPOSE/ENTRYPOINT y el ${PORT:-8081}; 6) compose, .ps1, README y deploy.yml apuntando a lo nuevo; 7) .gitignore con out/ y db/*.dat (git rm --cached) y .dockerignore con out/, db/, *.class; 8) todo en Java 17.*
 >
 > *Orden: 0) rama feature/3-unificar-codigo desde develop puesta al día con main; 1) foto inicial (diff + docker compose build); 2) common/ con git mv; 3) jars a lib/; 4) build.sh/build.ps1 comprobando con javap la major version 61; 5) Dockerfile de Central (el resto los hago yo y me los revisas); 6) compose; 7) borrar lo viejo; 8) .ps1 y README; 9) .gitignore/.dockerignore; 10) CI; 11) prueba final con docker compose, riego WS_01#10 y telemetría en http://localhost:8081; 12) PR hacia develop con 'Closes #3'. Un commit por paso con el mensaje propuesto por ti, y al terminar hazme 3 preguntas tipo defensa y corrígeme."*
-* **Para qué sirvió:** *(pendiente: completar al cerrar la issue #3)*
+* **Para qué sirvió:** Eliminé los duplicados de la raíz, creé la carpeta `common/` y los scripts de compilación en Java 17 junto a un Dockerfile independiente por módulo.
+
+### Nota general (Release 2) – Uso de Claude Code como asistente en el repositorio
+En la Release 2 usé **Claude Code** (un asistente de IA que trabaja dentro del repositorio: lee el código, ejecuta comandos y propone o aplica cambios). Los commits en los que intervino llevan la línea `Co-Authored-By: Claude`. Lo usé para:
+* **Entender y aplicar cambios paso a paso** (fase 0 y WM_Registry, prompts 9-12): me explicaba qué cambiar, dónde y por qué, y yo aplicaba o validaba cada paso.
+* **Implementar issues completas a partir de mis indicaciones** (prompts 13-18), que después revisé con la batería de pruebas y con revisiones de código.
+* **Integrar el trabajo de Nael**: resolver colisiones al mezclar ramas y comprobar que no se perdía nada de ninguno de los dos.
+* **Gestión del repositorio**: marcar como resueltas las issues terminadas y mantener `develop` al día.
+* **Pruebas y despliegue**: la batería automática `pruebas/smoke.sh` (234 comprobaciones), el ensayo del despliegue y la puesta en marcha y comprobación de la parte Cloud en AWS (prompt 19).
+
+Todo el código lo he revisado y probado, y sé explicarlo (ver la memoria y la defensa).
+
+### Prompt 9 – Análisis del estado del proyecto y reparto de tareas
+> **Prompt:** *"Analiza las issues, el repo, el progreso y qué tareas puedo hacer. ¿Esas son de mis tareas? Si es así empecemos con ello: proponme las modificaciones y las voy haciendo, explícame qué estamos cambiando, dónde y por qué."*
+* **Para qué sirvió:** Revisamos la hoja de ruta de la R2 y las issues asignadas a cada uno, y empecé por mi fase 0 (#4, #5, #6) entendiendo cada cambio antes de aplicarlo.
+
+### Prompt 10 – Punto único de órdenes a los Engine (#4)
+> **Prompt:** *"He hecho el paso 1 (iniciarRiego y pararRiego en WM_Central). ¿Por qué hay que quitar el productor de Kafka del panel web? Cambia esas líneas."*
+* **Para qué sirvió:** Entendí que si cada estación va a tener su propia clave AES, todas las órdenes deben salir de un único sitio que conozca las claves (WM_Central.enviarEngine), y que el panel web tenía hilos con Thread.sleep que mandaban paradas fantasma.
+
+### Prompt 11 – IP de origen y handshake Monitor-Engine (#5, #6)
+> **Prompt:** *"Venga, mismo proceso con la 6, me vas diciendo y explicando paso a paso. Añade los envíos de HELLO."*
+* **Para qué sirvió:** El Engine dejó de recibir su ID por argumento: lo recibe del Monitor con HELLO#id, y quedaron preparados KEY# y KEY_REVOKED para el cifrado. La IP de origen viaja en la cabecera Kafka ip para la auditoría.
+
+### Prompt 12 – WM_Registry paso a paso (#12)
+> **Prompt:** *"Sí, empieza con el paso 1 (esqueleto del Registry) … sigue con el paso 2 (alta) … paso 3 (GET, PUT, DELETE) … paso 4 (Dockerfile y BD compartida con Central) … paso 5 (pruebas)."*
+* **Para qué sirvió:** Construí la API REST del Registry entendiendo cada código HTTP (201 con Location, 409 detectado en el INSERT, 204, 404), por qué el token se genera con SecureRandom y en la BD solo se guarda su SHA-256, y cómo compartir el fichero SQLite entre dos contenedores (volumen + WAL).
+
+### Prompt 13 – HTTPS en el Registry y menú del Monitor (#15)
+> **Prompt:** *"Sí, hazla entera de una. (sobre la issue #15: Registry en HTTPS + cliente HTTPS y menú en el Monitor)"*
+* **Para qué sirvió:** Certificado autofirmado con keytool (keystore en el servidor, truststore en los clientes, SAN con la IP), cliente HTTPS que no desactiva la verificación y menú del Monitor con el token en cred_<ID>.txt. Pedí también las pruebas negativas (certificado ajeno, IP fuera del certificado).
+
+### Prompt 14 – Front en Node.js y reacción al clima (#22, #23)
+> **Prompt:** *"Sí, hazla entera de una (Front en Node que consume API_Central) y después la #23 (alertas de clima)."*
+* **Para qué sirvió:** El Front hace de pasarela hacia API_Central (el navegador nunca habla con Central) y una alerta de clima durante un riego no lo corta: se aplica al terminar (pendiente_parada). Se arregló además un fallo previo: bloquear una estación mientras regaba la dejaba en REGANDO para siempre.
+
+### Prompt 15 – Integrar lo de Nael y cerrar la seguridad (#19, #20, #26-#28)
+> **Prompt:** *"Hay que acabarla cuanto antes, hagamos para que solo quede una fase para mañana, métele, mira qué ha hecho Nael y le damos."*
+* **Para qué sirvió:** Al integrar el trabajo de Nael (#13, #16, #18, #24) aparecieron un agujero (seguía aceptándose REGISTRO# sin token) y la clave AES impresa en el log del Monitor. Se hicieron el cifrado de Kafka por estación, el cifrado del socket con revocación y la auditoría. La #20 la hicimos los dos a la vez y nos quedamos con la versión integrada.
+
+### Prompt 16 – Revisión crítica antes de dar algo por bueno
+> **Prompt:** *"Revisa el código buscando fallos y, para cada uno, intenta demostrar que no es real antes de darlo por bueno."*
+* **Para qué sirvió:** Encontró fallos reales que las pruebas no veían, por ejemplo que revocar una clave pisaba un bloqueo manual porque solo se guardaba un motivo de fuera de servicio. Se rediseñó con una columna por causa (bloqueo_central, revocada, alerta_clima).
+
+### Prompt 17 – Qué falta para la rúbrica
+> **Prompt:** *"Haz un md de qué issues faltan y qué falta para completar al 100% la rúbrica."*
+* **Para qué sirvió:** Contrastar punto por punto la guía de corrección con el código: salieron los tokens sin caducidad, la API del Registry sin autenticación, los mensajes de error que la guía pide literalmente y que no había un despliegue cloud probado.
+
+### Prompt 18 – Terminar mis tareas pendientes
+> **Prompt:** *"Acaba todas mis tareas, que mi parte esté acabada y mañana me centro en probar cosas y finiquitar."*
+* **Para qué sirvió:** Tokens con caducidad y renovación, API del Registry autenticada (clave de alta y token Bearer), demo de clave cambiada en un solo extremo (opciones 4/5 del Engine), mensajes de error y de restauración en todos los módulos, interruptor de API_Central en la consola, panel con riegos en curso y estado del token, y el script de despliegue en la nube. Todo validado con la batería de pruebas.
+
+### Prompt 19 – Despliegue en AWS y pruebas integradas
+> **Prompt:** *"Lo vamos a hacer en AWS, hay que acabarlo ya … comprueba que funciona todo, haz las capturas y mira si cumplimos la rúbrica."*
+* **Para qué sirvió:** Desplegamos la parte Cloud en EC2 con deploy/ec2_desplegar.sh, abrimos los puertos del Security Group y probamos desde fuera el escenario completo (altas, autenticación, riegos cifrados, revocación, caídas de cada componente), que es de donde salen las capturas de la sección 5.
 
 ---
 
@@ -76,3 +130,19 @@ En este documento se recogen, separados por cada integrante del grupo, las consu
 ### Prompt 7 – Diseño del diagrama de comunicaciones entre Central, Monitor y Engine
 > **Prompt:** *"Necesito generar un diagrama de secuencia y arquitectura en Mermaid.js que detalle exclusivamente el subsistema de la estación de riego. En mi proyecto (Water Management Network), la estación tiene dos componentes: el Engine (WM_WS_E) y el Monitor (WM_WS_M). Quiero que el diagrama muestre 3 flujos clave: 1) El Monitor actúa como cliente Socket hacia WM_Central enviando el `REGISTRO` y simultáneamente como servidor Socket aceptando la conexión del Engine para enviarle `STATUS_CHECK` por un hilo dedicado. 2) El flujo de riego normal, donde WM_Central envía `INICIAR_RIEGO` / `PARAR_RIEGO` por Kafka (topic `ordenes-riego`) y el Engine responde publicando en `telemetria-estaciones`. 3) El flujo de fallo: si el Engine cae abruptamente, el Monitor lo detecta por `EOFException` en el Socket, envía la trama de `FUGA` a HiloServidor en la Central, y WM_Central procede a cortar el agua enviando el paro por Kafka."*
 * **Para qué sirvió:** Me permitió entender el flujo de comunicaciones entre los diferentes componentes del proyecto.
+
+### Prompt 8 – Error de base de datos bloqueada en SQLite y conflicto al reactivar estaciones
+> **Prompt:** *"Ahora que `WM_Registry` y `WM_Central` escriben sobre el mismo fichero `watermanagement.db`, a veces al registrar una estación mientras la Central está actualizando estados me salta un error de `SQLITE_BUSY` / database is locked. Además, se me está liando la lógica de `FUERA_DE_SERVICIO` porque ahora puede ser por bloqueo manual, por lluvia/helada o por revocación, y no quiero que al quitarse una alerta de clima se reactive una estación que yo había bloqueado a mano. ¿Por qué ocurre ese bloqueo en SQLite y cómo puedo organizar los estados para no pisar un motivo con otro?"*
+* **Para qué sirvió:** Activé el modo WAL con `busy_timeout` al abrir la conexión en `GestorCentral.java`, añadí las columnas de motivo/alerta/parada pendiente y centralicé todas las transiciones en un único método `cambiarEstado(idWS, nuevo, motivo)`.
+
+### Prompt 9 – El navegador bloquea las peticiones desde el Front hacia `ApiCentral`
+> **Prompt:** *"He sacado todo el HTML del dashboard de `ServidorWebCentral.java` a un `index.html` aparte y dejado Java solo devolviendo JSON en el puerto 8081 (`ApiCentral`). El problema es que al abrir la página en el navegador, en la consola me sale un error rojo de CORS y veo peticiones `OPTIONS` antes de los `PUT` y `DELETE` que no llegan a ejecutarse. ¿Por qué el navegador hace eso y cómo se permite en `HttpServer` de Java?"*
+* **Para qué sirvió:** Entendí cómo funciona el *preflight* de CORS, añadí las cabeceras `Access-Control-Allow-*` respondiendo `204` a las peticiones `OPTIONS`, y terminé los endpoints REST de consulta (`/api/operarios`, `/api/riegos`, `/api/auditoria` y `/api/clima`).
+
+### Prompt 10 – Elección del modo de cifrado AES y cómo detectar una clave revocada en caliente
+> **Prompt:** *"Para cifrar los `PING` y `FUGA` del socket y los mensajes de Kafka tengo claro usar AES-256, pero dudo entre modo CBC o GCM para justificarlo en la memoria frente a ataques MITM. Además, cuando revoco la clave de una estación desde la consola de Central, el `HiloServidor` que ya estaba abierto seguía aceptando sus `PING` como si nada."*
+* **Para qué sirvió:** Elegí AES-256-GCM en `common/CryptoUtil.java` y cambié `HiloServidor` para consultar la clave actual en la BD en cada mensaje, devolviendo `<NACK>#REAUTH` en cuanto se borra.
+
+### Prompt 11 – Cómo estructurar `WM_W` para cambiar ciudades sin reiniciar y no pasarse de peticiones
+> **Prompt:** *"En `WM_W` tengo que consultar OpenWeather cada 4 segundos para cada estación, pero también necesito un menú por consola para que el profesor pueda cambiar la ciudad de cualquier estación en caliente sin reiniciar nada. Me preocupa quedarme sin cuota si varias estaciones están en la misma ciudad y que el menú choque con el hilo que consulta cada 4 segundos. ¿Que puedo hacer para evitar estar avisando a `ApiCentral` cada 4 segundos si el tiempo no ha cambiado?"*
+* **Para qué sirvió:** Usé mapas en `WM_W.java` para compartir las ciudades entre el menú y el temporizador, agrupé las consultas por ciudades únicas y guardé el estado previo de alerta de cada estación para llamar a `PUT` o `DELETE /api/alertas/{id}` solo cuando hay un cambio.
