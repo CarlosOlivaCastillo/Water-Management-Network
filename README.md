@@ -5,10 +5,10 @@
 Sistema distribuido para la supervisión y gestión centralizada del riego en parques y jardines de una ciudad. Combina **Sockets TCP síncronos con protocolo `<STX><DATA><ETX><LRC>`** (registro de estaciones, *heartbeat* cada 1s y alerta inmediata de fugas) con **mensajería asíncrona en Apache Kafka** (peticiones de operarios, órdenes a electroválvulas y *streaming* de telemetría de caudal/litros en tiempo real) y **persistencia SQLite** con **Cuadro de Mandos Web en tiempo real**.
 
 * **Autores:** Carlos Oliva Castillo (`50384072L`) y Nael Alba (`48804733K`)
-* **Imágenes Oficiales Docker Hub (CI/CD):** `carlosolivaa/practica-aws:latest` / `carlosolivaa/wm-central:latest`
+* **Parte Cloud:** AWS EC2, desplegada con `deploy/ec2_desplegar.sh` (Kafka + WM_Central/API_Central + WM_Registry + Front + SQLite). Alternativa en Railway en `deploy/railway/`.
 * **Documentación de Entrega:**
-  * 📄 [Memoria Técnica Completa (`docs/MEMORIA_PRACTICA2.md`)](docs/MEMORIA_PRACTICA2.md)
-  * 🤖 [Registro de Prompts de IA (`docs/PROMPTS_IA.md`)](docs/PROMPTS_IA.md)
+  * 📄 [Memoria de la Release 2 (`docs/Memoria Práctica 2.docx`)](docs/Memoria%20Pr%C3%A1ctica%202.docx) · capturas en [`docs/capturas/`](docs/capturas/)
+  * 🤖 [Registro de Prompts de IA (`prompts/PROMPTS_IA.md`)](prompts/PROMPTS_IA.md)
 
 ---
 
@@ -26,6 +26,9 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 | `certs/` | `generar.sh` / `generar.ps1`: crean el certificado autofirmado (los `.p12` y `.pem` no se suben a GitHub) |
 | `pruebas/` | `smoke.sh`: batería automática de pruebas |
 | `lib/` | Librerías de terceros (Kafka, SLF4J, SQLite JDBC) |
+| `deploy/` | `ec2_desplegar.sh` (despliegue en AWS), `comprobar_cloud.sh` / `.ps1` (comprobación desde fuera), `railway/` |
+| `docs/` | Memoria de la R2 (`Memoria Práctica 2.docx`), capturas y `protocolo.md` |
+| `prompts/` | `PROMPTS_IA.md`: prompts de IA de cada integrante |
 
 * **Compilar (JDK 17):** `./build.sh` en Linux o `.\build.ps1` en Windows. Genera `out/central`, `out/ws`, `out/fo` y `out/registry`.
 * **Docker:** cada `Dockerfile` se construye **desde la raíz** del repo, p. ej. `docker build -f WM_Central/Dockerfile -t wm-central .`
@@ -46,124 +49,84 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 
 ---
 
-## 🚀 ESCENARIO 1: Probar con 3 Ordenadores en el Laboratorio (LAN)
+## 🚀 ESCENARIO 1: Parte Cloud en AWS + 2 ordenadores en el laboratorio
 
-Si estás en el laboratorio con **3 ordenadores en la misma red** (o en 2 ordenadores + AWS), tienes **scripts interactivos automáticos** y los **comandos manuales equivalentes**.
-
----
-
-### 🖥️ ORDENADOR 1: Servidor Central + Kafka + Base de Datos + Registry + Panel web (`:3000`)
-
-#### Opción 1A — Con Script Automático (Recomendado):
-Abre PowerShell en la carpeta del proyecto y ejecuta:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\lab_pc1_central.ps1
-```
-*(El script detecta automáticamente la IP de red de ese ordenador, te la muestra en grande para que la apuntes, y te deja elegir entre arrancar con Docker Compose o con Java).*
-
-#### Opción 1B — Con Comandos Manuales (Docker Compose):
-1. Averigua la IP de red del Ordenador 1 ejecutando `ipconfig` (por ejemplo, `172.20.43.100`).
-2. Ejecuta:
-   ```powershell
-   $env:IP_PUBLICA_HOST="172.20.43.100"   # <-- Pon aquí la IP del Ordenador 1
-   powershell -ExecutionPolicy Bypass -File .\certs\generar.ps1 172.20.43.100   # certificado válido para esa IP
-   docker compose -f docker-compose.cloud.yml up -d --build
-   ```
-   Copia **`certs/wm-truststore.p12`** a la carpeta `certs/` del Ordenador de Estaciones (ver [Certificados](#-certificados-https-y-menú-del-monitor-r2)).
-3. Abre el **Panel Web** en cualquier navegador: **`http://172.20.43.100:3000`**
-
-#### Opción 1C — Si el Ordenador 1 es tu Instancia Cloud en AWS EC2 (`Cloud-WM`):
-1. Enciende la instancia **`Cloud-WM`** en AWS Academy (`us-east-1`) y entra por SSH desde PowerShell:
-   ```powershell
-   ssh -i "C:\Users\carlo\Downloads\labsuser.pem" ubuntu@<IP_PUBLICA_AWS>
-   ```
-2. Pega este bloque dentro de la consola `ubuntu@...` de AWS:
-   ```bash
-   sudo swapon /swapfile 2>/dev/null || true
-   PUBLIC_IP=$(curl -s http://checkip.amazonaws.com | tr -d '[:space:]')
-   sudo docker rm -f kafka wm_central 2>/dev/null || true
-   sudo docker pull carlosolivaa/practica-aws:latest
-
-   sudo docker run -d --name kafka --restart unless-stopped -p 9092:9092 \
-     -e KAFKA_HEAP_OPTS="-Xmx350M -Xms350M" \
-     -e KAFKA_CFG_NODE_ID=0 \
-     -e KAFKA_CFG_PROCESS_ROLES=controller,broker \
-     -e KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
-     -e KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
-     -e KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@localhost:9093 \
-     -e KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER \
-     -e KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://$PUBLIC_IP:9092 \
-     bitnamilegacy/kafka:3.7.0
-
-   sudo docker run -d --name wm_central --restart unless-stopped -p 8080:8080 -p 8081:8081 \
-     -e PUERTO_CENTRAL=8080 \
-     -e IP_KAFKA=$PUBLIC_IP \
-     -e PUERTO_KAFKA=9092 \
-     -e PORT=8081 \
-     carlosolivaa/practica-aws:latest
-
-   echo "Dashboard Web listo en: http://$PUBLIC_IP:8081"
-   ```
+Despliegue de la R2: la parte Cloud llega ya desplegada en AWS EC2 y en el laboratorio solo se lanzan las estaciones y los operarios, **todo con Docker** (no hace falta JDK ni IDE).
 
 ---
 
-### 🌱 ORDENADOR DE ESTACIONES: Estaciones de Riego (`WS_01` y `WS_02`)
+### ☁️ PARTE CLOUD: AWS EC2 (Kafka + Central/API + Registry + Front + SQLite)
 
-#### Opción A — Con el Script Interactivo de Laboratorio (Recomendado):
-Abre PowerShell en la carpeta del proyecto y ejecuta:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\1_LAB_ESTACIONES.ps1
+**1. Instancia (AWS Academy, `us-east-1`):** Ubuntu 24.04, `t3.small` o mayor, par de claves `vockey` (`labsuser.pem`). Security Group con entrada TCP **22, 8080, 8081, 8090, 3000 y 9092**. Recomendado: asociar una **Elastic IP** (si no, la IP cambia al parar el laboratorio).
+
+**2. Desplegar** (dentro de la instancia):
+```bash
+ssh -i labsuser.pem ubuntu@<IP_AWS>
+git clone https://github.com/CarlosOlivaCastillo/Water-Management-Network.git && cd Water-Management-Network && git checkout develop
+./deploy/ec2_desplegar.sh                 # detecta la IP pública
 ```
-* **¿Qué hace este script?**
-  1. Te pide por pantalla la **IP de Amazon AWS** (o `ENTER` si pruebas en `localhost`).
-  2. Abre el navegador en `http://<IP_AWS>:3000` y lanza 4 terminales independientes con **nombre propio en la barra de título de Windows**:
-     * `[MONITOR WS_01] - Puerto 5001`
-     * `[ENGINE WS_01] - PULSA ENTER PARA FUGA`
-     * `[MONITOR WS_02] - Puerto 5002`
-     * `[ENGINE WS_02] - PULSA ENTER PARA FUGA`
-  3. Deja abierto un **menú rápido de corrección** para:
-     * `[1]` Desplegar al vuelo una nueva estación `WS_03`.
-     * `[2]` Lanzar una estación nueva (`WS_99`) sin dar de alta: no puede conectarse hasta que se registre desde su menú.
-     * `[3]` / `[4]` Reabrir un Monitor o un Engine tras haberlo cerrado con `Ctrl+C`.
+El script instala Docker si falta, crea 2 GB de swap, genera el `.env` con **claves aleatorias** (`KEYSTORE_PASS`, `TRUSTSTORE_PASS`, `REGISTRY_API_KEY`; el `.env` no se sube a GitHub), crea los certificados con la IP pública, levanta `docker-compose.cloud.yml`, comprueba Kafka, la API, el Front y el Registry e **imprime lo que hay que llevar a los PCs del laboratorio**. Se puede repetir sin problema.
 
-  4. **R2:** en la ventana de cada Monitor, pulsa **`1`** (Alta en Registry) y **`3`** (Autenticar en Central).
+**3. Copiar a los PCs del laboratorio** (por `scp`, nunca por GitHub) y apuntar `REGISTRY_API_KEY` y `TRUSTSTORE_PASS` (salen en el resumen del script o en el `.env` de la instancia):
+```powershell
+scp -i labsuser.pem ubuntu@<IP_AWS>:Water-Management-Network/certs/wm-truststore.p12 certs\
+scp -i labsuser.pem ubuntu@<IP_AWS>:Water-Management-Network/certs/wm-cert.pem certs\
+```
 
-#### Opción B — Con Comandos Manuales en Java:
-Monitor: `WM_WS_M <Puerto_Engine> <IP_Central> <Puerto_Central> <ID_WS> [Ubicacion] [Ciudad] [IP_Registry] [Puerto_Registry]` *(por defecto: `Alicante`, la IP de Central y `8090`)*.
-* **En Windows (separador `;`):**
-  ```powershell
-  java -cp "out/ws;lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp "out/ws;lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001   # el ID lo recibe del Monitor (HELLO)
-  ```
-* **En Ubuntu / Linux (separador `:`):**
-  ```bash
-  java -cp "out/ws:lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01
-  java -cp "out/ws:lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001   # el ID lo recibe del Monitor (HELLO)
-  ```
+**4. Comprobar desde cualquier PC:**
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\comprobar_cloud.ps1 <IP_AWS> -Kafka     # Windows
+bash deploy/comprobar_cloud.sh <IP_AWS> --kafka                                          # Linux
+```
+Panel web: **`http://<IP_AWS>:3000`**.
+
+**Si cambia la IP** (sin Elastic IP): `./deploy/ec2_desplegar.sh --solo-ip` en la instancia, volver a copiar `wm-truststore.p12` y `wm-cert.pem` y cambiar la IP en las variables de los PCs. Las claves no cambian.
+
+**Logs y resiliencia** (en la instancia):
+```bash
+sudo docker compose -f docker-compose.cloud.yml logs -f central      # o broker, registry, front
+sudo docker attach wm_central                                         # consola de Central (8 revocar, 9 parar/arrancar API_Central). Salir: Ctrl+P, Ctrl+Q
+sudo docker compose -f docker-compose.cloud.yml stop registry         # y start registry: las WS autenticadas siguen regando
+```
+
+*Alternativa sin AWS:* la parte Cloud puede correr en un PC del laboratorio con `cp .env.example .env` (rellenar `IP_PUBLICA_CLOUD` con la IP de ese PC y las claves), `bash certs/generar.sh <IP>` y `docker compose -f docker-compose.cloud.yml --env-file .env up -d --build`.
 
 ---
 
-### 👷 ORDENADOR DE OPERARIOS: Operarios de Campo (`FO_01` y `FO_02`)
+### 🌱 ORDENADOR DE ESTACIONES: `WS_01` y `WS_02` (Monitor + Engine)
 
-#### Opción A — Con el Script Interactivo de Laboratorio (Recomendado):
-Abre PowerShell en el ordenador de operarios y ejecuta:
+Con `certs/wm-truststore.p12` copiado desde la instancia, en PowerShell desde la carpeta del proyecto:
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\2_LAB_OPERARIOS.ps1
+$env:IP_CENTRAL="<IP_AWS>"; $env:IP_REGISTRY="<IP_AWS>"; $env:IP_KAFKA="<IP_AWS>"
+$env:REGISTRY_API_KEY="<la del .env de la instancia>"; $env:TRUSTSTORE_PASS="<la del .env de la instancia>"
+$env:IP_LOCAL="<IP de este PC>"          # para que la auditoría vea la IP real
+docker compose -f docker-compose.lab-ws.yml up -d --build
+docker attach ws01_monitor               # 1 = Alta en Registry, 3 = Autenticar (salir sin pararlo: Ctrl+P, Ctrl+Q)
+docker attach ws01_engine                # ENTER = simular / resolver fuga · 4 = clave corrupta · 5 = restaurar clave
 ```
-* **¿Qué hace este script?**
-  1. Te pide por pantalla la **IP de Amazon AWS** (o `ENTER` para `localhost`).
-  2. Abre las consolas de **`FO_01`** y **`FO_02`** con el título de ventana **`[FIELD OPERATOR FO_01] - CONSOLA OPERARIO`** y **`[FIELD OPERATOR FO_02] - CONSOLA OPERARIO`** para localizarlas al instante en la barra de tareas.
-  3. Deja abierto un **menú rápido** para reabrir `FO_01` tras cerrarlo a mitad de un riego, lanzar `FO_03` o ejecutar automáticamente el lote `tareas.txt`.
 
-#### Opción B — Con Comandos Manuales en Java:
-* **En Windows (separador `;`):**
-  ```powershell
-  java -cp "out/fo;lib/*" WM_FO <IP_AWS> 9092 FO_01
-  ```
-* **En Ubuntu / Linux (separador `:`):**
-  ```bash
-  java -cp "out/fo:lib/*" WM_FO <IP_AWS> 9092 FO_01
-  ```
+**Añadir una estación en caliente** (mismas imágenes; cambian el ID y el puerto Monitor ↔ Engine):
+```powershell
+docker run -dit --name ws03_monitor --network <proyecto>_default -v "${PWD}/certs/wm-truststore.p12:/certs/wm-truststore.p12:ro" -e ID_WS=WS_03 -e PUERTO_ENGINE=5003 -e UBICACION="Jardin Botanico" -e CIUDAD=Alicante -e IP_CENTRAL -e IP_REGISTRY -e REGISTRY_API_KEY -e TRUSTSTORE_PASS wm-monitor:latest
+docker run -dit --name ws03_engine --network <proyecto>_default -e IP_MONITOR=ws03_monitor -e PUERTO_MONITOR=5003 -e IP_KAFKA -e PUERTO_KAFKA=9092 -e IP_LOCAL wm-engine:latest
+```
+(`<proyecto>` es el nombre de la carpeta del repo en minúsculas; se ve con `docker network ls`.)
+
+*Alternativa con Java (JDK 17, R1):* `1_LAB_ESTACIONES.ps1` o, a mano, `java -cp "out/ws;lib/*" WM_WS_M 5001 <IP_AWS> 8080 WS_01` y `java -cp "out/ws;lib/*" WM_WS_E <IP_AWS> 9092 localhost 5001` (en Linux `:` en vez de `;`), con las mismas variables `REGISTRY_API_KEY` y `TRUSTSTORE_PASS` definidas.
+
+---
+
+### 👷 ORDENADOR DE OPERARIOS: `FO_01`, `FO_02` y `WM_W` (clima)
+
+```powershell
+$env:IP_KAFKA="<IP_AWS>"; $env:API_CENTRAL_URL="http://<IP_AWS>:8081"
+$env:OPENWEATHER_API_KEY="<vuestra API key>"; $env:IP_LOCAL="<IP de este PC>"
+docker compose -f docker-compose.lab-fo.yml up -d --build
+docker attach wm_fo_01                   # AYUDA · LISTAR · WS_01#10 · STOP#WS_01 · FILE#tareas.txt
+docker attach wm_w                       # menú de WM_W: cambiar la ciudad de una estación en caliente
+docker compose -f docker-compose.lab-fo.yml run --rm -e ID_FO=FO_06 fo_01    # un operario nuevo (cualquier FO_n)
+```
+*Alternativa con Java:* `2_LAB_OPERARIOS.ps1` o `java -cp "out/fo;lib/*" WM_FO <IP_AWS> 9092 FO_01`.
 
 ---
 
@@ -179,36 +142,28 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
    La BD empieza **vacía**. En este compose los monitores llevan `AUTO_ALTA: 1`: se dan de alta solos en el Registry (HTTPS), guardan su token y se autentican. En unos segundos el panel, **`http://localhost:3000`**, muestra las 7 estaciones en verde `DISPONIBLE`.
    Para hacerlo a mano (como en la defensa), quita `AUTO_ALTA` de una estación y usa su menú: `docker attach ws01_monitor` → `1` Alta, `3` Autenticar *(salir sin pararlo: `Ctrl+P`, `Ctrl+Q`)*.
 
-2. **O en 4 terminales Java locales con 1 clic (`arrancar_todo.ps1`)**:
-   ```powershell
-   docker compose up -d broker
-   powershell -ExecutionPolicy Bypass -File .\arrancar_todo.ps1
-   ```
-
-3. **O levantar las 7 estaciones en procesos Java locales (`arrancar_7_estaciones.ps1`)**:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\arrancar_7_estaciones.ps1
-   ```
-
 ---
 
 ## 📇 WM_Registry: API REST de estaciones (HTTPS `:8090`)
 
 Una estación solo existe si se da de alta aquí. En el alta se genera su **token**: se muestra **una sola vez** y en la BD solo queda su hash SHA-256. El Registry **solo habla HTTPS**.
 
-| Acción | Petición | Respuestas |
-| :--- | :--- | :--- |
-| Alta | `POST /registry/ws` `{"idWS","ubicacion","ciudad"}` | `201` + `Location` + token · `400` datos no válidos · `409` ya existe |
-| Consulta | `GET /registry/ws/{id}` | `200` `{idWS,ubicacion,ciudad,estado}` · `404` |
-| Modificar | `PUT /registry/ws/{id}` `{"ubicacion"?,"ciudad"?}` | `200` · `400` · `404` |
-| Baja | `DELETE /registry/ws/{id}` | `204` · `404` · `409` si está regando |
+| Acción | Petición | Autenticación | Respuestas |
+| :--- | :--- | :--- | :--- |
+| Alta | `POST /registry/ws` `{"idWS","ubicacion","ciudad"}` | `X-Api-Key: <REGISTRY_API_KEY>` | `201` + `Location` + token y su caducidad · `400` · `401` · `409` ya existe |
+| Consulta | `GET /registry/ws/{id}` | pública (no devuelve secretos) | `200` `{idWS,ubicacion,ciudad,estado}` · `404` |
+| Modificar | `PUT /registry/ws/{id}` `{"ubicacion"?,"ciudad"?}` | `Authorization: Bearer <token de esa WS>` | `200` · `400` · `401` · `403` · `404` |
+| Baja | `DELETE /registry/ws/{id}` | Bearer de esa WS o `X-Api-Key` | `204` · `401` · `403` · `404` · `409` si está regando |
+| Renovar token | `POST /registry/ws/{id}/token` | Bearer (vale aunque esté caducado) | `200` + token nuevo · `401` · `403` |
+
+El token **caduca** (`TOKEN_TTL_MIN`, por defecto 24 h). Si Central responde `<NACK>#TOKEN_CADUCADO`, el Monitor lo renueva solo y reintenta.
 
 Lo normal es usarlo desde el **menú del Monitor**. A mano, con `curl` (`--cacert` = fíate solo de nuestro certificado):
 ```bash
 curl -i --cacert certs/wm-cert.pem https://localhost:8090/registry/ws/WS_01
-curl -i --cacert certs/wm-cert.pem -X PUT https://localhost:8090/registry/ws/WS_01 -d '{"ciudad":"Elche"}'
-curl -i --cacert certs/wm-cert.pem -X POST https://localhost:8090/registry/ws -d '{"idWS":"WS_08","ubicacion":"Parque Nuevo","ciudad":"Alicante"}'
-curl -i --cacert certs/wm-cert.pem -X DELETE https://localhost:8090/registry/ws/WS_08
+curl -i --cacert certs/wm-cert.pem -X POST https://localhost:8090/registry/ws -H "X-Api-Key: $REGISTRY_API_KEY" -d '{"idWS":"WS_08","ubicacion":"Parque Nuevo","ciudad":"Alicante"}'
+curl -i --cacert certs/wm-cert.pem -X PUT https://localhost:8090/registry/ws/WS_08 -H "Authorization: Bearer <token>" -d '{"ciudad":"Elche"}'
+curl -i --cacert certs/wm-cert.pem -X DELETE https://localhost:8090/registry/ws/WS_08 -H "Authorization: Bearer <token>"
 ```
 *(En PowerShell usa `curl.exe`).* Sin Docker: `java -cp "out/registry;lib/*" WM_Registry 8090 watermanagement.db` (en Linux, `:` en vez de `;`), lanzado desde la raíz del repo, la misma carpeta que Central, para que compartan el `.db` y encuentre `certs/`.
 
@@ -232,7 +187,8 @@ El Monitor **verifica** el certificado: si no es el nuestro, o no incluye la IP/
 | :--- | :--- |
 | `1` Alta | `POST` por HTTPS al Registry. Guarda el token en `cred_<ID>.txt` (carpeta actual, o `DIR_CRED`). |
 | `2` Baja | `DELETE` por HTTPS. Borra `cred_<ID>.txt` y corta la conexión con Central. |
-| `3` Autenticar / Re-autenticar | Conecta con Central usando la credencial. Sin alta previa, no conecta. |
+| `3` Autenticar / Re-autenticar | Conecta con Central usando la credencial. Sin alta previa, no conecta. Es la única forma de volver tras una revocación. |
+| `4` Renovar token | `POST /registry/ws/{id}/token` con el token actual. |
 
 Si al arrancar ya existe `cred_<ID>.txt`, el Monitor se autentica solo (así sobrevive a reinicios). Con la variable `AUTO_ALTA=1` hace además el alta sin usar el menú.
 
@@ -248,8 +204,6 @@ El panel ya no lo sirve Central: es un servidor **Node.js + Express** (`Front/`)
 2. **Consume API_Central**: lo que el navegador pide a `/api/...` lo pide el Front a API_Central (variable `API_CENTRAL_URL`) y devuelve la respuesta. El navegador solo habla con el Front.
 
 El panel se refresca cada 1,5 s y muestra las estaciones (registro, estado, clave), operarios, errores e incidencias, clima y alertas, auditoría y eventos, con los botones de regar, bloquear, activar y revocar. Si Central se cae, el Front sigue en pie, responde `502` y el panel lo avisa; al volver Central se recupera solo.
-
-Las partes que dependen de endpoints que API_Central aún no tiene (`/api/operarios`, `/api/clima`, `/api/auditoria`, acción `REVOCAR`) aparecen como pendientes y se activan solas cuando existan.
 
 ```bash
 docker compose up -d --build front            # con Docker (recomendado)
@@ -344,9 +298,9 @@ Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en 
    * El Monitor detecta `OK`, envía `FIN_FUGA#WS_01` a Central y la estación vuelve a **VERDE (`DISPONIBLE`)**.
 
 ### Prueba 5: Gobierno Arbitrario desde `WM_Central` (Fuera de Servicio / Activación / Riego)
-* Desde la consola de `WM_Central` (comandos `BLOQUEAR WS_02`, `ACTIVAR WS_02`, `REGAR WS_02 10`) o directamente desde los botones de cada tarjeta en el **Dashboard Web (`http://<IP_CENTRAL>:8081`)**:
+* Desde la consola de `WM_Central` (comandos `BLOQUEAR WS_02`, `ACTIVAR WS_02`, `REGAR WS_02 10`) o directamente desde los botones de cada tarjeta en el **panel web (`http://<IP_CENTRAL>:3000`)**:
   * Pulsa **"Bloquear (Fuera Servicio)"** en `WS_02`: la estación pasa a **NARANJA (`FUERA DE SERVICIO`)**.
-  * Si `FO_01` intenta regar `WS_02#10`, recibe inmediatamente: `Riego DENEGADO en estación WS_02`.
+  * Si `FO_01` intenta regar `WS_02#10`, recibe inmediatamente: `Riego DENEGADO en estación WS_02 (WS WS_02 no disponible. WS fuera de servicio (CENTRAL))`.
   * Pulsa **"Activar (Disponible)"** en `WS_02`: la estación vuelve a **VERDE (`DISPONIBLE`)**.
 
 ---
@@ -354,10 +308,11 @@ Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en 
 ## 🧹 Comandos para Apagar y Limpiar Contenedores al Terminar
 
 ```powershell
-# Apagar estaciones (Ordenador 2):
+# Apagar estaciones y operarios (laboratorio):
 docker compose -f docker-compose.lab-ws.yml down
+docker compose -f docker-compose.lab-fo.yml down
 
-# Apagar Central y Kafka local (Ordenador 1):
+# Apagar la parte Cloud (en la instancia, con sudo; sin -v para conservar Kafka):
 docker compose -f docker-compose.cloud.yml down
 
 # Apagar escenario completo de 1 solo PC:
