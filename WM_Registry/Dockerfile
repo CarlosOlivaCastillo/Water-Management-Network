@@ -26,4 +26,8 @@ ENV PUERTO_REGISTRY=8090 \
 
 EXPOSE 8090
 
-ENTRYPOINT ["sh", "-c", "java -cp '.:lib/*' WM_Registry ${PUERTO_REGISTRY} ${RUTA_BD}"]
+# -Djdk.net.hosts.file=/etc/hosts: el HttpsServer de Java resuelve el NOMBRE de la IP de cada cliente al aceptar
+# la conexión (DNS inverso). Con clientes de fuera (PCs del laboratorio, proxy de Docker) esa consulta puede tardar
+# hasta 5 s por conexión, lo mismo que espera el Monitor: "WM_Registry no responde". El Registry no se conecta a
+# nada por nombre, así que se resuelve solo con /etc/hosts y cada petición tarda milisegundos.
+ENTRYPOINT ["sh", "-c", "java -Djdk.net.hosts.file=/etc/hosts -cp '.:lib/*' WM_Registry ${PUERTO_REGISTRY} ${RUTA_BD}"]

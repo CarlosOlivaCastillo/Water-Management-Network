@@ -33,6 +33,7 @@ services:
       UBICACION: "Parque Central - Norte"
       CIUDAD: ${CIUDAD:-Alicante}
       IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
+      PUERTO_REGISTRY: ${PUERTO_REGISTRY:-8090}   # en Railway, el puerto del TCP Proxy del Registry
       REGISTRY_API_KEY: ${REGISTRY_API_KEY:?Define REGISTRY_API_KEY (la misma que en el Cloud)}   # B4: clave de alta
       TRUSTSTORE_PASS: ${TRUSTSTORE_PASS:-watermanagement}   # la del .env del Cloud (deploy/ec2_desplegar.sh la muestra)
     volumes:
@@ -72,6 +73,7 @@ services:
       UBICACION: "Parque Central - Sur"
       CIUDAD: ${CIUDAD:-Alicante}
       IP_REGISTRY: ${IP_REGISTRY:-${IP_CENTRAL:-host.docker.internal}}
+      PUERTO_REGISTRY: ${PUERTO_REGISTRY:-8090}   # en Railway, el puerto del TCP Proxy del Registry
       REGISTRY_API_KEY: ${REGISTRY_API_KEY:?Define REGISTRY_API_KEY (la misma que en el Cloud)}   # B4: clave de alta
       TRUSTSTORE_PASS: ${TRUSTSTORE_PASS:-watermanagement}   # la del .env del Cloud (deploy/ec2_desplegar.sh la muestra)
     volumes:

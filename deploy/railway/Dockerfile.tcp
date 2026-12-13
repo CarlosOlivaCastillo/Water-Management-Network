@@ -1,0 +1,12 @@
+# Railway: reenviador TCP (socat). Por si el servicio "core" solo admite un TCP Proxy (el del socket de Central):
+# este servicio tiene su propio TCP Proxy y reenvía, por la red privada de Railway, al Registry del core.
+# El TLS pasa intacto de extremo a extremo (socat no lo toca): el Monitor sigue verificando NUESTRO certificado.
+# Railway: RAILWAY_DOCKERFILE_PATH=deploy/railway/Dockerfile.tcp
+FROM alpine:3.20
+RUN apk add --no-cache socat bind-tools
+COPY deploy/railway/reenviar_tcp.sh /reenviar_tcp.sh
+ENV PUERTO_ESCUCHA=8090 \
+    DESTINO_HOST=core.railway.internal \
+    DESTINO_PUERTO=8090
+EXPOSE 8090
+CMD ["sh", "/reenviar_tcp.sh"]

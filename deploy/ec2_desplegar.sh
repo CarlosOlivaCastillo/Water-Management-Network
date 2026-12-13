@@ -99,7 +99,8 @@ instalar_paquetes() {
     ok "Instalado: ${falta[*]}"
   fi
 
-  $SUDO systemctl enable --now docker >/dev/null 2>&1 || true
+  # Solo si Docker no responde ya (sin sudo innecesario)
+  docker info >/dev/null 2>&1 || $SUDO systemctl enable --now docker >/dev/null 2>&1 || true
   # Para no tener que poner sudo la próxima vez (vale desde el siguiente inicio de sesión)
   if [ -n "$SUDO" ] && ! id -nG "$USER" | grep -qw docker; then
     $SUDO usermod -aG docker "$USER" || true
@@ -199,6 +200,9 @@ preparar_env() {
 
 # ---------------------------------------------------------------- (e) certificados
 CERTS_NUEVOS=0
+# Borra sin sudo si se puede; sudo solo para ficheros de root de un despliegue anterior
+# (si no, un usuario cuyo sudo pide contraseña se quedaría parado aquí aunque los ficheros sean suyos)
+borrar() { rm -rf "$@" 2>/dev/null || $SUDO rm -rf "$@"; }
 ip_en_certificado() {
   [ -f certs/wm-cert.pem ] && openssl x509 -in certs/wm-cert.pem -noout -text 2>/dev/null | grep -qE "IP Address:${IP//./\\.}([^0-9]|$)"
 }
@@ -208,7 +212,7 @@ generar_certificados() {
   # (bind mount de un fichero que no existe) y Central no arranca. Se borra y se genera bien.
   if [ -d certs/wm-keystore.p12 ]; then
     aviso "certs/wm-keystore.p12 es un directorio (lo creó Docker en un up anterior): lo borro"
-    $SUDO rm -rf certs/wm-keystore.p12
+    borrar certs/wm-keystore.p12
   fi
 
   local motivo=""
@@ -228,7 +232,7 @@ generar_certificados() {
   # Central y Registry (si no, seguirían con el keystore viejo montado aunque la IP ya no "cambie")
   poner_var CERTS_PENDIENTES 1
   # Ficheros de root de un despliegue anterior: el contenedor corre con nuestro usuario y no podría borrarlos
-  $SUDO rm -f certs/wm-keystore.p12 certs/wm-truststore.p12 certs/wm-cert.pem
+  borrar certs/wm-keystore.p12 certs/wm-truststore.p12 certs/wm-cert.pem
   # Con el uid del dueño real: con sudo, $(id -u) es 0 y los certificados quedarían de root
   $DOCKER run --rm --user "$DUENO_UID:$DUENO_GID" -e HOME=/tmp \
     -e KEYSTORE_PASS="$KEYSTORE_PASS" -e TRUSTSTORE_PASS="$TRUSTSTORE_PASS" \

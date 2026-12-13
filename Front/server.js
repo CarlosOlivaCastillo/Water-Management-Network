@@ -7,12 +7,13 @@
 // de CORS y el HTML no lleva escrita ninguna IP: la dirección de la API es configuración del servidor.
 //
 // Variables de entorno:
-//   PUERTO_FRONT     puerto del Front (por defecto 3000)
+//   PUERTO_FRONT     puerto del Front (si no, PORT, que pone Railway; por defecto 3000)
 //   API_CENTRAL_URL  dónde está API_Central (por defecto http://localhost:8081)
 const express = require('express');
 const path = require('path');
 
-const PUERTO = parseInt(process.env.PUERTO_FRONT || '3000', 10);
+// PORT: el que asigna Railway a los servicios web; PUERTO_FRONT para Docker Compose
+const PUERTO = parseInt(process.env.PUERTO_FRONT || process.env.PORT || '3000', 10);
 const API_CENTRAL = (process.env.API_CENTRAL_URL || 'http://localhost:8081').replace(/\/+$/, '');
 const TIEMPO_MAX_MS = 4000;
 
