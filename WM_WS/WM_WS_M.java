@@ -85,7 +85,7 @@ public class WM_WS_M {
                         }
                         continue;
                     }
-                    if (!centralConectada && !necesitaReauth) {
+                    if (!centralConectada) {
                         conectarConCentral();
                     } else if (centralConectada) {
                         synchronized (lockCentral) {
@@ -516,20 +516,5 @@ public class WM_WS_M {
 
     private static String escapar(String s) {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
-    }
-
-    private static String enviarCifrado(String texto) throws Exception {
-        if (claveAES == null) throw new IllegalStateException("Sin clave AES");
-        String cifrado = CryptoUtil.cifrar(claveAES, texto);
-        salidaCentral.writeUTF(ProtocoloUtil.empaquetar(cifrado));
-        String resp = ProtocoloUtil.desempaquetar(entradaCentral.readUTF());
-        if ("<NACK>#REAUTH".equals(resp.trim())) {
-            System.out.println("\n[SEGURIDAD] Clave AES revocada por Central (<NACK>#REAUTH). Usa el menú para re-autenticar.");
-            claveAES = null;
-            centralConectada = false;
-            necesitaReauth = true;
-            cerrarSocketCentral();
-        }
-        return resp;
     }
 }
