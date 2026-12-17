@@ -9,7 +9,7 @@
 OK=0; KO=0
 estado() { curl -s localhost:8081/api/estaciones | grep -o "\"idWS\":\"$1\",\"estado\":\"[A-Z_]*\"" | sed 's/.*estado":"//;s/"//'; }
 cuenta() { docker compose logs --since "$1" central 2>/dev/null | grep -c -- "$2"; }
-check() { if [ "$2" = "$3" ]; then echo "  ✅ $1 ($2)"; OK=$((OK+1)); else echo "  ❌ $1: esperado '$3', obtenido '$2'"; KO=$((KO+1)); fi; }
+check() { if [ "$2" = "$3" ]; then echo "  [OK] $1 ($2)"; OK=$((OK+1)); else echo "  [FALLO] $1: esperado '$3', obtenido '$2'"; KO=$((KO+1)); fi; }
 web() { curl -s -X POST -d "$1" localhost:3000/api/$2; echo; }   # las órdenes del panel pasan por el Front (#22)
 espera_estado() { for i in $(seq 1 $3); do [ "$(estado $1)" = "$2" ] && return; sleep 1; done; }
 REG=https://localhost:8090/registry/ws
@@ -362,7 +362,7 @@ docker compose stop ws02_engine >/dev/null 2>&1; espera_estado WS_02 FUGA 10; ch
 docker compose start ws02_engine >/dev/null 2>&1; espera_estado WS_02 DISPONIBLE 20; check "WS_02 recuperada" "$(estado WS_02)" DISPONIBLE
 
 echo "== R1 Caída del Monitor"
-docker compose stop ws01_monitor >/dev/null 2>&1; sleep 6; E=$(estado WS_01); echo "  ℹ️  WS_01 con Monitor caído: $E"
+docker compose stop ws01_monitor >/dev/null 2>&1; sleep 6; E=$(estado WS_01); echo "  [INFO] WS_01 con Monitor caído: $E"
 docker compose start ws01_monitor >/dev/null 2>&1; espera_estado WS_01 DISPONIBLE 20; check "WS_01 recuperada" "$(estado WS_01)" DISPONIBLE
 
 echo "== B1/B7 Registry caído y de vuelta (el riego no depende de él)"

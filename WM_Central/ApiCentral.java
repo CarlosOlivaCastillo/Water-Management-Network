@@ -122,11 +122,11 @@ public class ApiCentral {
         String detalle = climaMotivo.isEmpty() ? "" : " (" + climaMotivo + ")";
         if (!disponible && !Boolean.FALSE.equals(antes)) {
             System.out.println("\n[CENTRAL] No se puede acceder al clima: conexión con OpenWeather no disponible" + detalle);
-            registrarEvento("🌐 No se puede acceder al clima: conexión con OpenWeather no disponible" + detalle);
+            registrarEvento("No se puede acceder al clima: conexión con OpenWeather no disponible" + detalle);
             AuditLog.registrar("WM_W", ip, AuditLog.ERROR, "OpenWeather no disponible" + detalle, AuditLog.ERROR);
         } else if (disponible && Boolean.FALSE.equals(antes)) {
             System.out.println("\n[CENTRAL] Conexión con OpenWeather restablecida");
-            registrarEvento("🌐 Conexión con OpenWeather restablecida");
+            registrarEvento("Conexión con OpenWeather restablecida");
         }
     }
 
@@ -514,7 +514,7 @@ public class ApiCentral {
             for (String id : GestorCentral.getInstance().obtenerIdsEstaciones()) {
                 if (WM_Central.pararRiego(id, ipCliente(exchange))) paradas++;
             }
-            registrarEvento("🚨 PARADA DE EMERGENCIA GLOBAL (" + paradas + " estaciones)");
+            registrarEvento("PARADA DE EMERGENCIA GLOBAL (" + paradas + " estaciones)");
 
             String respuesta = "{\"success\":true,\"message\":\"Todas las electroválvulas han sido cerradas\"}";
             byte[] resp = respuesta.getBytes(StandardCharsets.UTF_8);

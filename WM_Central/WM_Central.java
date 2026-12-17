@@ -333,7 +333,7 @@ public class WM_Central {
         if (previo == null || ahora - previo > ANTIRREBOTE_AVISO_MS) {
             String texto = "No se puede comunicar con WS " + idWS + ": mensajes ininteligibles (" + motivo + ", por " + nombreCanal(canal) + ")";
             System.out.println("\n[CENTRAL] " + texto);
-            ApiCentral.registrarEvento("🔒 " + texto);
+            ApiCentral.registrarEvento(texto);
         }
     }
 
@@ -342,7 +342,7 @@ public class WM_Central {
         if (idWS != null && ultimoFalloCifrado.remove(claveRacha(idWS, canal)) != null) {
             String texto = "Comunicación cifrada con WS " + idWS + " restablecida (" + nombreCanal(canal) + ")";
             System.out.println("\n[CENTRAL] " + texto);
-            ApiCentral.registrarEvento("🔓 " + texto);
+            ApiCentral.registrarEvento(texto);
         }
     }
 
@@ -443,7 +443,7 @@ public class WM_Central {
                     if (disponible == null ? !ok : disponible != ok) {
                         String texto = ok ? "Conexión con Kafka restablecida" : "Kafka no disponible (" + ipKafka + ":" + puertoKafka + ")";
                         System.out.println("\n[CENTRAL] " + texto);
-                        ApiCentral.registrarEvento((ok ? "✅ " : "⚠️ ") + texto);
+                        ApiCentral.registrarEvento(texto);
                     }
                     disponible = ok;
                     try { Thread.sleep(5000); } catch (InterruptedException ie) { break; }
@@ -615,7 +615,7 @@ public class WM_Central {
                 } else {
                     String motivo = GestorCentral.getInstance().motivoDenegacion(idWS, idFO).replace("#", " ");
                     System.out.println("\n[CENTRAL] Riego rechazado para " + idWS + " (solicitado por " + idFO + "): " + motivo);
-                    ApiCentral.registrarEvento("⛔ Riego denegado a " + idFO + ": " + motivo);
+                    ApiCentral.registrarEvento("Riego denegado a " + idFO + ": " + motivo);
                     AuditLog.registrar(actor != null ? actor : idFO, ip, AuditLog.RIEGO_INI, "Riego en " + idWS + " rechazado: " + motivo, AuditLog.DENEGADO);
                     enviarFO(idWS, idFO, "NACK#" + idWS + "#" + motivo);
                     espera(idFO);
@@ -765,7 +765,7 @@ public class WM_Central {
         }
         auditNoDescifrable.remove(idWS);   // H10: sin clave ya no hay antirrebote de auditoría que llevar
         AuditLog.registrar(actor, ip, AuditLog.REVOCAR, "Clave AES de " + idWS + " revocada: FUERA DE SERVICIO (REVOCADA)", ok ? AuditLog.OK : AuditLog.ERROR);
-        ApiCentral.registrarEvento("🔑 Clave de " + idWS + " REVOCADA: fuera de servicio hasta que se re-autentique");
+        ApiCentral.registrarEvento("Clave de " + idWS + " REVOCADA: fuera de servicio hasta que se re-autentique");
         System.out.println("[CENTRAL] Clave de " + idWS + " revocada. Tendrá que re-autenticarse desde su Monitor.");
         return ok;
     }
@@ -791,13 +791,13 @@ public class WM_Central {
                 // No estaba regando, pero se manda la parada igualmente: el Engine debe quedar cerrado seguro
                 enviarEngine("PARAR_RIEGO#" + idWS, idWS);
                 caudalActual.put(idWS, 0.0);
-                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + ": pasa a FUERA DE SERVICIO (CLIMA)");
+                ApiCentral.registrarEvento("Alerta de clima en " + idWS + extra + ": pasa a FUERA DE SERVICIO (CLIMA)");
                 break;
             case "PENDIENTE":
-                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + " durante un riego: terminará y después quedará FUERA DE SERVICIO");
+                ApiCentral.registrarEvento("Alerta de clima en " + idWS + extra + " durante un riego: terminará y después quedará FUERA DE SERVICIO");
                 break;
             case "SIN_CAMBIO":
-                ApiCentral.registrarEvento("🌧️ Alerta de clima en " + idWS + extra + ": apuntada (la estación no estaba disponible)");
+                ApiCentral.registrarEvento("Alerta de clima en " + idWS + extra + ": apuntada (la estación no estaba disponible)");
                 break;
             default:
                 break;
@@ -817,9 +817,9 @@ public class WM_Central {
             AuditLog.registrar("WM_W", ip, AuditLog.FIN_ALERTA, "Fin de la alerta de clima en " + idWS + " -> " + resultado, AuditLog.OK);
         }
         if ("DISPONIBLE".equals(resultado)) {
-            ApiCentral.registrarEvento("☀️ Fin de la alerta de clima en " + idWS + ": vuelve a DISPONIBLE");
+            ApiCentral.registrarEvento("Fin de la alerta de clima en " + idWS + ": vuelve a DISPONIBLE");
         } else if ("SIN_CAMBIO".equals(resultado)) {
-            ApiCentral.registrarEvento("☀️ Fin de la alerta de clima en " + idWS + " (su estado no dependía del clima: no cambia)");
+            ApiCentral.registrarEvento("Fin de la alerta de clima en " + idWS + " (su estado no dependía del clima: no cambia)");
         }
         System.out.println("[CLIMA] Fin de alerta en " + idWS + " -> " + resultado);
         return resultado;
@@ -828,7 +828,7 @@ public class WM_Central {
     /** Tras acabar un riego: si había una alerta de clima esperando, la WS ha quedado fuera de servicio. */
     private static void avisarSiFueraPorClima(String idWS) {
         if ("CLIMA".equals(GestorCentral.getInstance().obtenerMotivoFS(idWS))) {
-            ApiCentral.registrarEvento("🌧️ " + idWS + " terminó su riego con una alerta de clima activa: pasa a FUERA DE SERVICIO (CLIMA)");
+            ApiCentral.registrarEvento(idWS + " terminó su riego con una alerta de clima activa: pasa a FUERA DE SERVICIO (CLIMA)");
         }
     }
 
@@ -947,7 +947,7 @@ public class WM_Central {
         enviarEngine("PARAR_RIEGO#" + idWS, idWS);
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
-        ApiCentral.registrarEvento("🚨 ¡ALERTA! Fuga en " + idWS + ". Riego cortado (Volumen previo: " + litrosRegados + " L).");
+        ApiCentral.registrarEvento("¡ALERTA! Fuga en " + idWS + ". Riego cortado (Volumen previo: " + litrosRegados + " L).");
         AuditLog.registrar("CENTRAL", "local", AuditLog.RIEGO_FIN, "Riego en " + idWS + " cortado por fuga (operario " + idFO + ", " + litrosRegados + " L)", AuditLog.OK);
         if (idFO != null) {
             ultimoOperarioFuga.put(idWS, idFO);
@@ -965,7 +965,7 @@ public class WM_Central {
         enviarEngine("PARAR_RIEGO#" + idWS, idWS);
         caudalActual.put(idWS, 0.0);
         double litrosRegados = volumenActual.getOrDefault(idWS, 0.0);
-        ApiCentral.registrarEvento("⚠️ Monitor de " + idWS + " caído durante riego. Suministro detenido (" + litrosRegados + " L).");
+        ApiCentral.registrarEvento("Monitor de " + idWS + " caído durante riego. Suministro detenido (" + litrosRegados + " L).");
         AuditLog.registrar("CENTRAL", "local", AuditLog.RIEGO_FIN, "Riego en " + idWS + " parado por caída del Monitor (operario " + idFO + ", " + litrosRegados + " L)", AuditLog.OK);
         String msgFin = "FIN_RIEGO#" + idWS + "#" + litrosRegados;
         ultimoResultadoFO.put(idFO, msgFin);
@@ -1021,7 +1021,7 @@ public class WM_Central {
         System.out.println("  7 / salir       : Detener la Central y salir");
         System.out.println("  8 / revocar     : Revocar la clave AES de una estación (tendrá que re-autenticarse)");
         System.out.println("  9 / api         : Parar o volver a arrancar API_Central (el riego sigue sin ella)");
-        System.out.println("  🌐 Panel web (Front): http://localhost:3000/   API: http://localhost:8081/api/...");
+        System.out.println("  Panel web (Front): http://localhost:3000/   API: http://localhost:8081/api/...");
         System.out.println("---------------------------------------");
     }
 

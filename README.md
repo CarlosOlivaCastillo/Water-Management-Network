@@ -1,4 +1,4 @@
-# 💧 Water Management Network — Sistemas Distribuidos (UA 2026/2027)
+# Water Management Network — Sistemas Distribuidos (UA 2026/2027)
 
 <img width="1114" height="1141" alt="Arquitectura Water Management Network" src="https://github.com/user-attachments/assets/e484ad25-503a-478c-8dbc-7f162f316fa6" />
 
@@ -7,12 +7,12 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 * **Autores:** Carlos Oliva Castillo (`50384072L`) y Nael Alba (`48804733K`)
 * **Parte Cloud:** AWS EC2, desplegada con `deploy/ec2_desplegar.sh` (Kafka + WM_Central/API_Central + WM_Registry + Front + SQLite). Alternativa en Railway en `deploy/railway/`.
 * **Documentación de Entrega:**
-  * 📄 [Memoria de la Release 2 (`docs/Memoria Práctica 2.docx`)](docs/Memoria%20Pr%C3%A1ctica%202.docx) · capturas en [`docs/capturas/`](docs/capturas/)
-  * 🤖 [Registro de Prompts de IA (`prompts/PROMPTS_IA.md`)](prompts/PROMPTS_IA.md)
+  * [Memoria de la Release 2 (`docs/Memoria Práctica 2.docx`)](docs/Memoria%20Pr%C3%A1ctica%202.docx) · capturas en [`docs/capturas/`](docs/capturas/)
+  * [Registro de Prompts de IA (`prompts/PROMPTS_IA.md`)](prompts/PROMPTS_IA.md)
 
 ---
 
-## 🧱 Estructura del código y compilación
+## Estructura del código y compilación
 
 | Carpeta | Contenido |
 | :--- | :--- |
@@ -35,7 +35,7 @@ Sistema distribuido para la supervisión y gestión centralizada del riego en pa
 
 ---
 
-## 🗺️ Mapa Rápido de Puertos e IPs
+## Mapa Rápido de Puertos e IPs
 
 Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 ordenadores de laboratorio**), **solo necesitas saber UNA IP**: la **IP del Ordenador 1 (o de AWS)** donde corren `WM_Central` y `Apache Kafka`.
 
@@ -49,13 +49,13 @@ Cuando despliegues el sistema en **3 ordenadores distintos** (o **AWS Cloud + 2 
 
 ---
 
-## 🚀 ESCENARIO 1: Parte Cloud en AWS + 2 ordenadores en el laboratorio
+## ESCENARIO 1: Parte Cloud en AWS + 2 ordenadores en el laboratorio
 
 Despliegue de la R2: la parte Cloud llega ya desplegada en AWS EC2 y en el laboratorio solo se lanzan las estaciones y los operarios, **todo con Docker** (no hace falta JDK ni IDE).
 
 ---
 
-### ☁️ PARTE CLOUD: AWS EC2 (Kafka + Central/API + Registry + Front + SQLite)
+### PARTE CLOUD: AWS EC2 (Kafka + Central/API + Registry + Front + SQLite)
 
 **1. Instancia (AWS Academy, `us-east-1`):** Ubuntu 24.04, `t3.small` o mayor, par de claves `vockey` (`labsuser.pem`). Security Group con entrada TCP **22, 8080, 8081, 8090, 3000 y 9092**. Recomendado: asociar una **Elastic IP** (si no, la IP cambia al parar el laboratorio).
 
@@ -93,7 +93,7 @@ sudo docker compose -f docker-compose.cloud.yml stop registry         # y start 
 
 ---
 
-### 🌱 ORDENADOR DE ESTACIONES: `WS_01` y `WS_02` (Monitor + Engine)
+### ORDENADOR DE ESTACIONES: `WS_01` y `WS_02` (Monitor + Engine)
 
 Con `certs/wm-truststore.p12` copiado desde la instancia, en PowerShell desde la carpeta del proyecto:
 ```powershell
@@ -116,7 +116,7 @@ docker run -dit --name ws03_engine --network <proyecto>_default -e IP_MONITOR=ws
 
 ---
 
-### 👷 ORDENADOR DE OPERARIOS: `FO_01`, `FO_02` y `WM_W` (clima)
+### ORDENADOR DE OPERARIOS: `FO_01`, `FO_02` y `WM_W` (clima)
 
 ```powershell
 $env:IP_KAFKA="<IP_AWS>"; $env:API_CENTRAL_URL="http://<IP_AWS>:8081"
@@ -130,7 +130,7 @@ docker compose -f docker-compose.lab-fo.yml run --rm -e ID_FO=FO_06 fo_01    # u
 
 ---
 
-## 💻 ESCENARIO 2: Probar Todo en 1 Solo Ordenador (`localhost`)
+## ESCENARIO 2: Probar Todo en 1 Solo Ordenador (`localhost`)
 
 Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs ni de AWS:
 
@@ -144,7 +144,7 @@ Si quieres levantar toda la red en tu propio portátil sin depender de otros PCs
 
 ---
 
-## 📇 WM_Registry: API REST de estaciones (HTTPS `:8090`)
+## WM_Registry: API REST de estaciones (HTTPS `:8090`)
 
 Una estación solo existe si se da de alta aquí. En el alta se genera su **token**: se muestra **una sola vez** y en la BD solo queda su hash SHA-256. El Registry **solo habla HTTPS**.
 
@@ -167,7 +167,7 @@ curl -i --cacert certs/wm-cert.pem -X DELETE https://localhost:8090/registry/ws/
 ```
 *(En PowerShell usa `curl.exe`).* Sin Docker: `java -cp "out/registry;lib/*" WM_Registry 8090 watermanagement.db` (en Linux, `:` en vez de `;`), lanzado desde la raíz del repo, la misma carpeta que Central, para que compartan el `.db` y encuentre `certs/`.
 
-## 🔐 Certificados HTTPS y menú del Monitor (R2)
+## Certificados HTTPS y menú del Monitor (R2)
 
 **1. Generar el certificado (en el servidor, una vez):**
 ```bash
@@ -196,7 +196,7 @@ Batería automática (sistema levantado con `registry`): `bash pruebas/smoke.sh`
 
 ---
 
-## 🖥️ Front web en Node.js (`:3000`)
+## Front web en Node.js (`:3000`)
 
 El panel ya no lo sirve Central: es un servidor **Node.js + Express** (`Front/`) que hace dos cosas.
 
@@ -212,7 +212,7 @@ cd Front && npm install && npm start          # sin Docker: necesita Node 18+ y 
 
 ---
 
-## 🌧️ Alertas de clima (API_Central, `:8081`)
+## Alertas de clima (API_Central, `:8081`)
 
 Las enviará `WM_W` solo cuando cambie el tiempo de una ciudad. Central reacciona así:
 
@@ -233,7 +233,7 @@ curl -i -X DELETE localhost:8081/api/alertas/WS_01
 
 ---
 
-## 🔒 Seguridad de los canales, revocación y auditoría (R2)
+## Seguridad de los canales, revocación y auditoría (R2)
 
 | Canal | Protección |
 | :--- | :--- |
@@ -256,7 +256,7 @@ docker exec broker /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server b
 
 ---
 
-## 🧪 Guion de Pruebas Paso a Paso para la Defensa en Laboratorio
+## Guion de Pruebas Paso a Paso para la Defensa en Laboratorio
 
 Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en el Ordenador 2 y el operario `FO_01` en el Ordenador 3:
 
@@ -305,7 +305,7 @@ Una vez tengas el Panel abierto (`http://<IP_CENTRAL>:3000`), las estaciones en 
 
 ---
 
-## 🧹 Comandos para Apagar y Limpiar Contenedores al Terminar
+## Comandos para Apagar y Limpiar Contenedores al Terminar
 
 ```powershell
 # Apagar estaciones y operarios (laboratorio):

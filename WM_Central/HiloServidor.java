@@ -118,11 +118,11 @@ class HiloServidor extends Thread {
             boolean manual = mensaje.endsWith("#MANUAL");
             AuditLog.registrar(idWS, ipCliente, AuditLog.AUTH_OK, (manual ? "Re-autenticación manual" : "Autenticación")
                     + " por SSL; clave AES nueva entregada", AuditLog.OK);
-            ApiCentral.registrarEvento("🔐 Estación autenticada (TLS + token) y con clave AES nueva: " + idWS);
+            ApiCentral.registrarEvento("Estación autenticada (TLS + token) y con clave AES nueva: " + idWS);
         } else {
             String motivo = respuesta.contains("#") ? respuesta.substring(respuesta.indexOf('#') + 1) : "DESCONOCIDO";
             AuditLog.registrar(idPedido, ipCliente, AuditLog.AUTH_FAIL, "Autenticación rechazada: " + motivo, AuditLog.DENEGADO);
-            ApiCentral.registrarEvento("⛔ Autenticación DENEGADA para " + idPedido + " (" + motivo + ")");
+            ApiCentral.registrarEvento("Autenticación DENEGADA para " + idPedido + " (" + motivo + ")");
         }
         escribirSocket(respuesta);
     }
@@ -134,7 +134,7 @@ class HiloServidor extends Thread {
         if (clave == null) {
             // D7: la clave se revocó. Se avisa en claro (no hay con qué cifrar) y el Monitor deberá re-autenticarse.
             escribirSocket("<NACK>#REAUTH");
-            ApiCentral.registrarEvento("🔑 " + idWS + " intentó hablar con una clave revocada: se le pide re-autenticación");
+            ApiCentral.registrarEvento(idWS + " intentó hablar con una clave revocada: se le pide re-autenticación");
             return;
         }
         if (!CryptoUtil.esCifrado(mensaje)) {
@@ -177,7 +177,7 @@ class HiloServidor extends Thread {
         } else if ("FIN_FUGA".equals(accion)) {
             AuditLog.registrar(idWS, ipCliente, AuditLog.FIN_FUGA, "Contingencia resuelta en la estación", AuditLog.OK);
             WM_Central.notificarRecuperacionEstacion(idWS);
-            ApiCentral.registrarEvento("✅ Contingencia resuelta en estación " + idWS);
+            ApiCentral.registrarEvento("Contingencia resuelta en estación " + idWS);
             System.out.println("\n[CENTRAL] Contingencia resuelta en " + idWS + ".");
         }
         escribirCifrado(clave, resp[0].trim());
