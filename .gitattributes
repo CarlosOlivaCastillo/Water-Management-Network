@@ -1,0 +1,3 @@
+# Scripts del laboratorio: los .sh siempre con LF (bash) y los .bat con CRLF (cmd), se clonen donde se clonen
+lab/*.sh  text eol=lf
+lab/*.bat text eol=crlf

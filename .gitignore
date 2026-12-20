@@ -12,3 +12,6 @@ cred_*.txt
 node_modules/
 audit.log
 .env
+
+# Configuración de los scripts del laboratorio (claves)
+lab/lab.env
